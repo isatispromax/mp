@@ -1,0 +1,18 @@
+ts	phase	decision	why	evidence	result
+2026-12-27T14:29:40Z	frame	目标扩为 macOS、Windows、Android、iOS，随后用户明确当前只交付 macOS，其余平台后续补充	按用户最新范围收敛，避免为未验证的移动端功能分散首版质量	user turn 2026-12-27	macOS first, shared design for later ports
+2026-12-27T14:29:40Z	research	订阅共 6 个节点：1 个 Shadowsocks aes-256-gcm 与 5 个 VLESS Vision Reality	确定 mihomo 可作为统一内核，无需自写协议栈	tmp subscription probe, see docs/architecture.md	core candidate selected
+2026-12-27T14:29:40Z	architecture	选 Tauri 2 + React/TypeScript + Rust + mihomo，而非 SwiftUI 或 Flutter	SwiftUI 难复用到 Windows 与移动端；Flutter 需要缺失的完整 Xcode；Tauri 可在当前工具链产出 macOS 并共享界面	docs/architecture.md#choices	accepted
+2026-12-27T14:29:40Z	architecture	默认混合端口 7897，控制端口 19090	本机 7890 已被其他应用占用，避免抢占现有代理	lsof port probe	ports verified free
+2026-12-27T14:29:40Z	architecture	订阅交给 mihomo proxy-provider，应用生成策略组与规则	复用内核完整协议解析与订阅头解析，减少重复解析器和协议转换代码	manual config validation next	to verify
+2026-12-27T14:29:40Z	architecture	桌面端内核作为子进程；未来移动端需改为同进程内核并接入 VpnService 或 Network Extension	Android 与 iOS 的 TUN 文件描述符不能跨进程使用，提前写明边界避免误以为桌面代码可直接打包	docs/architecture.md	documented
+2026-12-27T14:36:17Z	build	Rust crates 通过镜像 rsproxy.cn 拉取	crates.io 索引直连超时，镜像访问正常，构建必须可复现	.cargo/config.toml; cargo fetch	cargo fetch exit 0
+2026-12-27T14:41:11Z	core	mihomo 订阅真实测试：6 个节点在预热后均能连通并返回各自出口 IP，首次快速切换时出现短暂失败	确认订阅可用；健康检查改为 lazy，避免启动时并发测速影响首次连接	tmp manual run: ipify 200 for c62s1..c62s801	all 6 nodes verified
+2026-12-27T14:41:11Z	build	Rust 后端与系统代理模块编译、40 个单元测试通过	边界清晰后可进入前端；系统代理真实改写仍需授权后验证	cargo test --lib: 40 passed	tests green
+2026-12-27T15:08:38Z	verify	真实订阅下 6 个节点逐一通过本地代理访问 ipify，全部返回 200 且出口 IP 与节点一致	证明协议解析、代理链路与真实流量可用	docs/verification.md	verified
+2026-12-27T15:08:38Z	fix	真实连接页在 /connections 的 connections 为 null 时丢弃了整个快照；归一化为空数组	否则无活动连接时总流量永远显示 0，活动连接也无法刷新	src/lib/clash.ts subscribeConnections	fixed and verified in native app
+2026-12-27T15:08:38Z	fix	Cmd+Q 使用原生退出项时未执行清理，遗留 mihomo；改用自定义退出菜单并接入 app.exit 与 Exit 兜底	进程必须与系统状态一起退出，否则端口被占、系统代理失效	src-tauri/src/lib.rs; native Cmd+Q test showed no leftover process	fixed
+2026-12-27T15:08:38Z	fix	普通内核改为守护脚本启动并放入独立进程组，应用异常退出时由脚本结束内核	不能只依赖正常退出路径；强杀应用也要释放端口	src-tauri/src/engine.rs; SIGKILL app then no wrapper or mihomo within 3s	fixed and verified
+2026-12-27T15:08:38Z	fix	rsvg 对应用图标 SVG 滤镜渲染失败导致图形丢失；移除滤镜后重新生成图标并人工查看	图标是主界面品牌的一部分，不能用空图标交付	src/assets/app-icon.svg; docs/screenshots/dashboard-light.png	fixed and verified
+2026-12-27T15:08:38Z	verify	真实应用中完成测速、节点切换、模式切换、自定义规则、非法规则回滚、订阅更新、活动连接关闭、日志、退出与单实例测试	验证界面操作传导到真实内核与正确回滚	docs/verification.md	verified; admin mutations excluded
+2026-12-27T15:08:38Z	limit	系统代理与 TUN 的真实授权改写未在自动化运行中执行；端口冲突分支因测试端口可绑定而未触发	不把需要人工授权的功能写成实测通过	docs/verification.md	explicitly unverified
+2026-12-27T15:08:38Z	architecture	后续 Windows 复用桌面 Rust 与界面；Android 与 iOS 需内嵌内核并通过 VpnService 或 Network Extension 创建 TUN	TUN 文件描述符不能跨进程，提前写明边界避免直接打包桌面 sidecar	docs/architecture.md	documented

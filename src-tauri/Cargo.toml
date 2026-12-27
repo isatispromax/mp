@@ -1,0 +1,29 @@
+[package]
+name = "myproxy"
+version = "0.1.0"
+description = "MyProxy desktop proxy client"
+authors = ["MyProxy"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "myproxy_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.13.1", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2.7.0"
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-single-instance = "2.5.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml_ng = "0.10.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+rand = "0.8"
+base64 = "0.22"
+url = "2"
+libc = "0.2"

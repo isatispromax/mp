@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.dsh/
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
+*.log
+.local/
+.env
+.env.*
+.vite/
+playwright-report/
+test-results/
+screenshots/*.tmp.png
+release/*.dmg
+release/*.zip
+release/*.app

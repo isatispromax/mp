@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="120" y1="40" x2="900" y2="980" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#213d2e"/>
+      <stop offset="0.55" stop-color="#14251c"/>
+      <stop offset="1" stop-color="#0b1510"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(730 300) rotate(90) scale(420)">
+      <stop offset="0" stop-color="#c9f36b" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#c9f36b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
+  <rect x="44" y="44" width="936" height="936" rx="194" fill="none" stroke="#f4f0e4" stroke-opacity="0.08" stroke-width="4"/>
+  <rect width="1024" height="1024" rx="228" fill="url(#glow)"/>
+  <g>
+    <path d="M252 706V356C252 334 279 324 294 341L434 518C445 532 466 532 477 518L616 341C631 324 658 334 658 356V706" fill="none" stroke="#f4f0e4" stroke-width="94" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="744" cy="326" r="55" fill="#c9f36b"/>
+    <path d="M684 236C730 202 794 206 836 248" fill="none" stroke="#c9f36b" stroke-width="40" stroke-linecap="round"/>
+    <path d="M722 168C788 128 878 148 922 220" fill="none" stroke="#c9f36b" stroke-width="34" stroke-linecap="round" opacity="0.55"/>
+  </g>
+</svg>
