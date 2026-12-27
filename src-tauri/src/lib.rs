@@ -8,6 +8,8 @@ mod sysproxy;
 
 use crate::state::AppState;
 use std::sync::atomic::Ordering;
+use std::sync::TryLockError;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
@@ -227,12 +229,21 @@ fn startup_engine(app: AppHandle) {
     });
 }
 
-fn cleanup_for_exit(app: &AppHandle) -> Result<(), String> {
+fn cleanup_for_exit(app: &AppHandle, lock_timeout: Duration) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let _guard = state
-        .proc_lock
-        .lock()
-        .map_err(|_| "内部操作锁异常".to_string())?;
+    let deadline = Instant::now() + lock_timeout;
+    let _guard = loop {
+        match state.proc_lock.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(_)) => return Err("内部操作锁异常".to_string()),
+            Err(TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err("有后台操作正在进行，请稍候再退出。".into());
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+    };
     let mut errors: Vec<String> = Vec::new();
 
     let sys_on = state.store.lock().unwrap().settings.system_proxy_enabled;
@@ -291,6 +302,29 @@ fn cleanup_for_exit(app: &AppHandle) -> Result<(), String> {
     }
 }
 
+fn install_signal_cleanup(app: AppHandle) {
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+    use signal_hook::iterator::Signals;
+
+    match Signals::new([SIGHUP, SIGINT, SIGTERM]) {
+        Ok(mut signals) => {
+            std::thread::spawn(move || {
+                if signals.forever().next().is_none() {
+                    return;
+                }
+                let state = app.state::<AppState>();
+                if !state.exiting.swap(true, Ordering::SeqCst) {
+                    if let Err(error) = cleanup_for_exit(&app, Duration::from_millis(800)) {
+                        eprintln!("MyProxy: cleanup on termination signal failed: {error}");
+                    }
+                }
+                std::process::exit(0);
+            });
+        }
+        Err(error) => eprintln!("MyProxy: failed to install signal handlers: {error}"),
+    }
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -336,7 +370,8 @@ pub fn run() {
             if !(hidden_arg && launch_minimized) {
                 show_main(&handle);
             }
-            startup_engine(handle);
+            startup_engine(handle.clone());
+            install_signal_cleanup(handle);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -365,7 +400,7 @@ pub fn run() {
                 return;
             }
             state.exiting.store(true, Ordering::SeqCst);
-            match cleanup_for_exit(app_handle) {
+            match cleanup_for_exit(app_handle, Duration::from_millis(1500)) {
                 Ok(()) => {}
                 Err(error) => {
                     state.exiting.store(false, Ordering::SeqCst);
@@ -379,7 +414,7 @@ pub fn run() {
             let state = app_handle.state::<AppState>();
             if !state.exiting.load(Ordering::SeqCst) {
                 state.exiting.store(true, Ordering::SeqCst);
-                let _ = cleanup_for_exit(app_handle);
+                let _ = cleanup_for_exit(app_handle, Duration::from_millis(300));
             }
         }
         #[cfg(target_os = "macos")]

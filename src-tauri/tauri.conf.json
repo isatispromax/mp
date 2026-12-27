@@ -47,6 +47,7 @@
       "resources/geo/": "geo/"
     },
     "category": "Utility",
+    "copyright": "Copyright © 2026 MyProxy",
     "shortDescription": "A calm, capable proxy client.",
     "longDescription": "MyProxy is a native macOS proxy client built around mihomo, with rule routing, subscriptions, system proxy and TUN mode.",
     "macOS": {

@@ -529,12 +529,17 @@ export function SettingsPage() {
                 <div className="settings-form-grid">
                   <Field
                     label="混合端口（HTTP + SOCKS5）"
-                    hint="应用、终端或脚本可以手动指向 127.0.0.1 的这个端口。"
+                    hint={
+                      settings.systemProxyEnabled
+                        ? "系统代理正在接管，关闭系统代理后才能修改混合端口。"
+                        : "应用、终端或脚本可以手动指向 127.0.0.1 的这个端口。"
+                    }
                   >
                     <Input
                       type="number"
                       min={1024}
                       max={65535}
+                      disabled={settings.systemProxyEnabled}
                       value={Number.isFinite(draft.mixedPort) ? draft.mixedPort : ""}
                       onChange={(event) =>
                         patch({ mixedPort: event.target.value === "" ? Number.NaN : Number(event.target.value) })
@@ -665,7 +670,11 @@ export function SettingsPage() {
                     <Switch
                       checked={settings.systemProxyEnabled}
                       onChange={(next) => void toggleSystemProxy(next)}
-                      disabled={!running || settings.tunEnabled || busy === "tun"}
+                      disabled={
+                        (!running && !settings.systemProxyEnabled) ||
+                        settings.tunEnabled ||
+                        busy === "tun"
+                      }
                       busy={busy === "system"}
                       label="系统代理"
                     />
@@ -737,7 +746,11 @@ export function SettingsPage() {
                     <Switch
                       checked={settings.tunEnabled}
                       onChange={(next) => void toggleTun(next)}
-                      disabled={!running || settings.systemProxyEnabled || busy === "system"}
+                      disabled={
+                        (!running && !settings.tunEnabled) ||
+                        settings.systemProxyEnabled ||
+                        busy === "system"
+                      }
                       busy={busy === "tun"}
                       label="TUN 模式"
                     />

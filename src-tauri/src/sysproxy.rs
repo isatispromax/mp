@@ -157,8 +157,9 @@ fn original_is_restorable(setting: &ProxySetting) -> bool {
 /// with a server and a non-zero port get their server and port back, then are
 /// switched on. Authenticated originals (macOS never discloses the password),
 /// enabled entries with an empty server, and enabled entries with port 0 are
-/// switched off without inventing credentials. Bypass domains are restored
-/// only when the captured list is non-empty.
+/// switched off without inventing credentials. Bypass domains are always
+/// restored; an empty captured list is cleared with networksetup's `Empty`
+/// sentinel.
 pub fn restore_script(snapshot: &ProxySnapshot) -> String {
     let mut script = String::from(SCRIPT_PREAMBLE);
     for service in &snapshot.services {
@@ -187,9 +188,7 @@ pub fn restore_script(snapshot: &ProxySnapshot) -> String {
                 script.push_str(&format!("{NETWORKSETUP} {state} {service_arg} off\n"));
             }
         }
-        if !service.bypass.is_empty() {
-            script.push_str(&bypass_command(&service.service, &service.bypass, false));
-        }
+        script.push_str(&bypass_command(&service.service, &service.bypass, true));
     }
     script
 }
@@ -1242,9 +1241,11 @@ An asterisk (*) denotes that a network service is disabled.
         assert!(!script.contains("alice"));
         assert!(!script.contains("Password"));
         assert!(!script.contains("password"));
-        // Per the contract, an empty captured bypass list is left untouched.
-        assert!(!script.contains("-setproxybypassdomains"));
-        assert_eq!(script.lines().count(), 2 + 3);
+        assert!(has_line(
+            &script,
+            "/usr/sbin/networksetup -setproxybypassdomains 'Wi-Fi' 'Empty'"
+        ));
+        assert_eq!(script.lines().count(), 2 + 4);
     }
 
     #[test]
@@ -1308,7 +1309,10 @@ An asterisk (*) denotes that a network service is disabled.
             &script,
             r"/usr/sbin/networksetup -setwebproxystate 'USB '\''LAN'\'' 2' off"
         ));
-        assert!(!script.contains("-setproxybypassdomains 'USB"));
+        assert!(has_line(
+            &script,
+            r"/usr/sbin/networksetup -setproxybypassdomains 'USB '\''LAN'\'' 2' 'Empty'"
+        ));
         assert_eq!(script.matches("-setwebproxystate ").count(), 2);
         #[cfg(unix)]
         assert_valid_shell_syntax(&script);

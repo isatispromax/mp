@@ -16,3 +16,15 @@ ts	phase	decision	why	evidence	result
 2026-12-27T15:08:38Z	verify	真实应用中完成测速、节点切换、模式切换、自定义规则、非法规则回滚、订阅更新、活动连接关闭、日志、退出与单实例测试	验证界面操作传导到真实内核与正确回滚	docs/verification.md	verified; admin mutations excluded
 2026-12-27T15:08:38Z	limit	系统代理与 TUN 的真实授权改写未在自动化运行中执行；端口冲突分支因测试端口可绑定而未触发	不把需要人工授权的功能写成实测通过	docs/verification.md	explicitly unverified
 2026-12-27T15:08:38Z	architecture	后续 Windows 复用桌面 Rust 与界面；Android 与 iOS 需内嵌内核并通过 VpnService 或 Network Extension 创建 TUN	TUN 文件描述符不能跨进程，提前写明边界避免直接打包桌面 sidecar	docs/architecture.md	documented
+2026-12-27T15:12:23Z	release	发布构建成功生成 macOS arm64 .app、DMG 与 zip，ad-hoc 签名校验通过	交付可用安装包并保留可复核的校验值	release/SHA256SUMS.txt; docs/verification.md	built and verified
+2026-12-27T15:12:23Z	release	发布版启动并复验真实订阅：6/6 节点可用，c62s2 出口 HTTP 200，规则模式国内直连，Cmd+Q 无残留进程	证明最终交付包而非仅开发包可运行	docs/screenshots/release-*.webp; scripts/verify-live-proxy.sh	verified
+2026-12-27T15:14:45Z	verify	发布版真实开启后再关闭开机启动：LaunchAgent 文件创建并移除，设置开关与提示同步	补上系统集成开关的真实路径验证，并在验证后恢复原状态	~/Library/LaunchAgents/MyProxy.plist; docs/verification.md	verified and cleaned up
+2026-12-27T15:20:08Z	review	独立审查提出 8 项：系统代理异常退出残留、修改非事务、运行中改端口、TUN root 文件信任、内核异常无法断开、更新时间失真、绕过列表恢复不全、退出等待操作锁	按用户可感知后果排序，先修真问题再重发构建	backend-review report in transcript; decisions.tsv	all triaged
+2026-12-27T15:20:09Z	fix	系统代理启用改为先写快照再执行，失败自动恢复原设置；恢复失败时保留快照并把开关标为已接管	避免系统代理半改状态与 UI 状态不一致	src-tauri/src/commands.rs set_system_proxy_blocking; 42 Rust tests	fixed; live admin failure path not executed
+2026-12-27T15:20:09Z	fix	系统代理开启时禁止修改混合端口，前端输入同时禁用并说明原因	旧端口仍写入 macOS 会立刻断网	src-tauri/src/commands.rs update_settings_blocking; src/pages/Settings.tsx	fixed
+2026-12-27T15:20:09Z	fix	内核异常或未运行时仍允许关闭已开启的系统代理或 TUN 开关	用户必须能在内核崩溃后撤销接管，而不是只能重试或托盘	src/pages/Dashboard.tsx toggleConnection and switches; src/pages/Settings.tsx	fixed; UI mock suite rerun green
+2026-12-27T15:20:09Z	fix	订阅最近更新时间改为解析 provider 的 RFC 3339 时间戳，不再每 60 秒覆盖为当前时间	避免最近更新永远显示刚刚并伪造刷新证据	src-tauri/src/engine.rs parse_provider_timestamp; unit test; release refresh check	fixed and verified
+2026-12-27T15:20:09Z	fix	系统代理恢复时用 Empty 占位符清空原始绕过列表；同步修正架构文档中的导入恢复描述	原空列表不能被 MyProxy 写入的条目永久污染	src-tauri/src/sysproxy.rs restore_script; docs/architecture.md	fixed; unit tests pass; real networksetup clear not run
+2026-12-27T15:20:09Z	fix	退出清理最多等待操作锁 1.5 秒，并增加 SIGHUP、SIGINT、SIGTERM 清理处理	避免订阅更新等长操作让退出卡死；注销或信号终止时也尽量恢复系统状态	src-tauri/src/lib.rs cleanup_for_exit and install_signal_cleanup; SIGTERM release test	fixed; SIGTERM cleanup verified
+2026-12-27T15:20:09Z	limit	记录系统代理崩溃残留与 TUN root 读取用户可写文件的信任边界，未在本次交付安装签名特权助手	个人本机工具可以工作，但公开发行前必须解决这两条安全与恢复边界	README.md known limitations; docs/architecture.md	documented limitations
+2026-12-27T15:20:09Z	verify	修正后重跑 42 个 Rust 测试、18 步界面交互流程与发布构建；发布版复验订阅刷新、真实代理、Cmd+Q 与 SIGTERM 清理	确认修正生效并生成最终校验值	docs/verification.md; release/SHA256SUMS.txt	verified; admin mutations and crash-while-sysproxy remain unverified

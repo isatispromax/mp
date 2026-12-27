@@ -277,6 +277,11 @@ fn update_settings_blocking(
     settings.controller_secret = old_store.settings.controller_secret.clone();
     settings.custom_rules = normalize_custom_rules(&settings.custom_rules)?;
     normalize_settings_lists(&mut settings);
+    if old_store.settings.system_proxy_enabled
+        && settings.mixed_port != old_store.settings.mixed_port
+    {
+        return Err("系统代理正在接管流量，请先关闭系统代理，再修改混合端口。".into());
+    }
     settings.validate()?;
 
     let mut new_store = old_store.clone();
@@ -352,23 +357,58 @@ fn set_system_proxy_blocking(
         if state.core.lock().unwrap().snapshot.status != "running" {
             return Err("代理内核尚未就绪，请稍后重试".into());
         }
-        let snapshot = sysproxy::apply(
+        let original = sysproxy::snapshot()?;
+        let services: Vec<String> = original
+            .services
+            .iter()
+            .map(|service| service.service.clone())
+            .collect();
+        let bytes = serde_json::to_vec_pretty(&original)
+            .map_err(|e| format!("保存系统代理快照失败: {e}"))?;
+        storage::write_private_file(&snapshot_path, &bytes)?;
+        let script = sysproxy::apply_script(
+            &services,
             "127.0.0.1",
             old_store.settings.mixed_port,
             &old_store.settings.system_proxy_bypass,
-        )?;
-        let bytes = serde_json::to_vec_pretty(&snapshot)
-            .map_err(|e| format!("保存系统代理快照失败: {e}"))?;
-        if let Err(error) = storage::write_private_file(&snapshot_path, &bytes) {
-            let _ = sysproxy::restore(&snapshot);
-            return Err(error);
+        );
+        if let Err(error) = sysproxy::run_admin_script(&script) {
+            if error.contains("已取消管理员授权") {
+                let _ = fs::remove_file(&snapshot_path);
+                return Err(error);
+            }
+            return match sysproxy::restore(&original) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&snapshot_path);
+                    Err(format!("{error}\n系统代理修改未完成，已恢复原设置。"))
+                }
+                Err(rollback_error) => {
+                    let mut pending = old_store.clone();
+                    pending.settings.system_proxy_enabled = true;
+                    let _ = save_new_store(app, state, &pending);
+                    Err(format!(
+                        "{error}\n自动恢复原设置失败：{rollback_error}。系统代理可能仍处于修改中，请再次关闭系统代理以恢复。"
+                    ))
+                }
+            };
         }
         let mut new_store = old_store.clone();
         new_store.settings.system_proxy_enabled = true;
         if let Err(error) = save_new_store(app, state, &new_store) {
-            let _ = sysproxy::restore(&snapshot);
-            let _ = fs::remove_file(&snapshot_path);
-            return Err(error);
+            return match sysproxy::restore(&original) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&snapshot_path);
+                    Err(format!("{error}\n系统代理设置已恢复。"))
+                }
+                Err(rollback_error) => {
+                    let mut pending = old_store.clone();
+                    pending.settings.system_proxy_enabled = true;
+                    let _ = save_new_store(app, state, &pending);
+                    Err(format!(
+                        "{error}\n系统代理已改写但自动恢复失败：{rollback_error}。请再次关闭系统代理以恢复。"
+                    ))
+                }
+            };
         }
         engine::bootstrap_now(app)
     } else {

@@ -861,8 +861,11 @@ pub fn sync_subscription_metadata(
                     changed = true;
                 }
             }
-            if provider.get("updatedAt").is_some() {
-                let updated = now_unix();
+            if let Some(updated) = provider
+                .get("updatedAt")
+                .and_then(Value::as_str)
+                .and_then(parse_provider_timestamp)
+            {
                 if sub.updated_at != Some(updated) {
                     sub.updated_at = Some(updated);
                     changed = true;
@@ -879,9 +882,11 @@ pub fn sync_subscription_metadata(
                     sub.total = total;
                     changed = true;
                 }
-                if sub.expires_at.or(expire) != expire || (expire.is_some() && sub.expires_at != expire) {
-                    sub.expires_at = expire;
-                    changed = true;
+                if let Some(expire) = expire {
+                    if sub.expires_at != Some(expire) {
+                        sub.expires_at = Some(expire);
+                        changed = true;
+                    }
                 }
             }
         }
@@ -893,6 +898,14 @@ pub fn sync_subscription_metadata(
         emit_state(app);
     }
     bootstrap_now(app)
+}
+
+fn parse_provider_timestamp(raw: &str) -> Option<u64> {
+    chrono::DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|time| time.timestamp())
+        .filter(|timestamp| *timestamp > 0)
+        .map(|timestamp| timestamp as u64)
 }
 
 fn info_value(map: &serde_json::Map<String, Value>, key: &str) -> Option<u64> {
@@ -1036,5 +1049,15 @@ mod tests {
         assert!(summary.contains("proxy [NoSuchGroup] not found"));
         assert!(!summary.contains("level=info"));
         assert!(summary.len() < 200);
+    }
+
+    #[test]
+    fn provider_timestamp_is_parsed_not_replaced_with_now() {
+        assert_eq!(
+            parse_provider_timestamp("2026-12-27T22:56:40.718305+08:00"),
+            Some(1_798_383_400)
+        );
+        assert_eq!(parse_provider_timestamp("0001-01-01T00:00:00Z"), None);
+        assert_eq!(parse_provider_timestamp("not-a-date"), None);
     }
 }

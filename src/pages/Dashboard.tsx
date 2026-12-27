@@ -116,14 +116,6 @@ export function DashboardPage() {
   const enabledCount = subscriptions.filter((sub) => sub.enabled).length;
 
   const toggleConnection = async () => {
-    if (!running) {
-      notify({
-        tone: "info",
-        title: "代理内核尚未就绪",
-        detail: core.status === "error" ? core.message ?? "请先重试启动内核。" : "请稍等片刻再连接。",
-      });
-      return;
-    }
     if (connected) {
       if (settings.tunEnabled) {
         await run("power", () => appCommands.setTunEnabled(false), {
@@ -136,6 +128,14 @@ export function DashboardPage() {
           errorTitle: "关闭系统代理失败",
         });
       }
+      return;
+    }
+    if (!running) {
+      notify({
+        tone: "info",
+        title: "代理内核尚未就绪",
+        detail: core.status === "error" ? core.message ?? "请先重试启动内核。" : "请稍等片刻再连接。",
+      });
       return;
     }
     if (enabledCount === 0) {
@@ -367,7 +367,11 @@ export function DashboardPage() {
               <Switch
                 checked={settings.systemProxyEnabled}
                 onChange={(next) => void toggleTakeover("system", next)}
-                disabled={!running || settings.tunEnabled || busy === "power"}
+                disabled={
+                  (!running && !settings.systemProxyEnabled) ||
+                  settings.tunEnabled ||
+                  busy === "power"
+                }
                 busy={busy === "system"}
                 label="系统代理"
               />
@@ -387,7 +391,11 @@ export function DashboardPage() {
               <Switch
                 checked={settings.tunEnabled}
                 onChange={(next) => void toggleTakeover("tun", next)}
-                disabled={!running || settings.systemProxyEnabled || busy === "power"}
+                disabled={
+                  (!running && !settings.tunEnabled) ||
+                  settings.systemProxyEnabled ||
+                  busy === "power"
+                }
                 busy={busy === "tun"}
                 label="TUN 模式"
               />

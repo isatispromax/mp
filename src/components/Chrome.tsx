@@ -120,7 +120,9 @@ export function ExitGuard() {
         </div>
         <p>{exitError}</p>
         <p className="exit-block-hint">
-          请先在设置中关闭系统代理或 TUN 模式，或允许管理员授权，然后再次退出。
+          {exitError?.includes("后台操作")
+            ? "请等待订阅更新或内核启动完成后再退出。"
+            : "请先在设置中关闭系统代理或 TUN 模式，或允许管理员授权，然后再次退出。"}
         </p>
       </div>
     </Modal>

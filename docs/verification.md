@@ -9,8 +9,9 @@
 | 检查 | 命令 | 结果 |
 | --- | --- | --- |
 | 前端严格类型检查与生产构建 | `pnpm build`（含 `noUnusedLocals`、`noUnusedParameters`） | 通过 |
-| Rust 单元测试 | `cargo test --lib` | 41 通过，0 失败 |
+| Rust 单元测试 | `cargo test --lib` | 42 通过，0 失败 |
 | Tauri 开发包与 DMG | `pnpm tauri build --debug` | 通过，生成 `.app` 与 `.dmg` |
+| macOS 发布包 | `./scripts/build-release.sh` | 通过；生成 `.app`、DMG 与 zip，版本 0.1.0，arm64 |
 | 界面交互（演示数据） | Playwright，见下 | 全部通过 |
 | 演示模式核心流程 | 系统代理、TUN 开关，节点选择，订阅增删改，规则编辑，连接筛选，日志暂停，主题与设置保存 | 全部通过 |
 
@@ -61,27 +62,52 @@ Playwright 用本机 Chrome 打开生产构建的 `?mock=1` 预览，在 1240×8
 | 自定义规则 | `DOMAIN-SUFFIX,example.org,REJECT` 出现在生效规则索引 10；访问 example.org 的 TLS 被拒绝；删除规则后恢复 |
 | 非法规则回滚 | `DOMAIN-SUFFIX,example.org,NoSuchGroup` 导致 `mihomo -t` 报 `proxy [NoSuchGroup] not found`；store 未改变，旧内核重新启动并保持代理可用 |
 | 端口修改 | 将混合端口改为 7890 后保存成功，内核监听 7890，代理返回 96.45.188.76；之后在界面改回 7897 并再次验证 |
-| 订阅更新 | 点击“更新”后，core 日志出现新的订阅请求，store 的 `updatedAt` 更新，节点仍为 6 个 |
+| 订阅更新 | 点击“更新”后，core 日志出现新的订阅请求，store 的 `updatedAt` 更新为 provider 返回的时间戳，节点仍为 6 个；等待每分钟同步不会再把“最近更新”改成当前时间 |
 | 连接页 | 在真实流量持续期间显示 1 条活动连接；点击关闭后列表清空并显示“连接已关闭” |
 | 日志页 | 首次打开显示 `core.log` 中的启动历史；生成流量后 WebSocket 实时出现 `[TCP] ... --> api.ipify.org:443 ...` 行 |
 | 订阅刷新后的会话恢复 | 关闭并重新启动应用后，订阅、6 个节点和手动选择的 c62s2 仍然存在 |
 | Cmd+Q 退出 | 应用、守护脚本、mihomo 全部退出，7897/19090 端口释放，`core.pid` 被删除，日志包含 `Mihomo shutting down` |
 | 重复启动 | 第二个进程立即退出，只保留一个 MyProxy 进程，原窗口继续显示 |
 | 强制结束应用 | 对应用 PID 执行 `SIGKILL` 后约 3 秒，守护脚本与 mihomo 退出，端口释放，PID 文件删除 |
+| 开机自动启动 | 在设置中开启后，`~/Library/LaunchAgents/MyProxy.plist` 创建，开关显示为开；关闭后 Toast 提示“已关闭开机自动启动”，LaunchAgent 文件移除 |
+
+## 发布包验证
+
+发布构建由 `./scripts/build-release.sh` 完成。最终生成：
+
+| 文件 | 大小 | SHA-256 |
+| --- | --- | --- |
+| `release/MyProxy-0.1.0-macos-arm64.dmg` | 约 36.4 MB | `ac42ebc05a8e6d84ec003ef91158aed66bec13ee1b6e36cadea46422a67a0f3a` |
+| `release/MyProxy-0.1.0-macos-arm64.zip` | 约 36.4 MB | `57f32cb4cbad37c21c059bc159ff6244172fd2bc549093a1cb8eeade3d5ae76d` |
+
+检查结果：
+
+- `codesign --verify --deep --strict` 通过。签名类型为 ad-hoc，没有 Team Identifier，也没有 Apple 公证。
+- `Info.plist` 的 bundle id 为 `com.myproxy.desktop`，版本 `0.1.0`，最低系统版本 `13.0`。
+- DMG 可以只读挂载，内含 `MyProxy.app` 与指向 `/Applications` 的软链接。应用内包含 60 MB 的 mihomo 与约 20 MB 的 Geo 数据。
+- zip 与 DMG 的 SHA-256 与 `release/SHA256SUMS.txt` 一致。
+- 启动发布 `.app` 后，订阅恢复到 6 个节点，当前出口保持为手动选择的 `c62s2`。运行 `scripts/verify-live-proxy.sh` 的结果为：mode `rule`，provider 6 个节点全部 alive，经 7897 访问 ipify 返回 `96.45.188.76` 与 `HTTP:200`，国内站点直连返回 `HTTP:200`。
+- 发布版 Cmd+Q 退出后，MyProxy、守护脚本与 mihomo 全部退出，7897 与 19090 释放。
+- 修正后的发布版在点击“更新”后，store 的 `updatedAt` 与 provider 的 RFC 3339 时间戳解析结果一致，不再随每分钟轮询变化。
+- 对发布版应用进程发送 `SIGTERM` 后，应用、守护脚本与 mihomo 全部退出，7897 与 19090 释放，日志包含 `Mihomo shutting down`。
+- 原生窗口截图保存在 `docs/screenshots/release-dashboard-native.webp` 与 `docs/screenshots/release-nodes-native.webp`。
 
 ## 未在本次运行中验证
 
 以下项目需要真实的管理员授权或额外工具链，本次没有执行：
 
-- 通过系统授权窗口真实开启、关闭并恢复系统代理。已覆盖的部分：真实读取物理网络服务与代理快照、脚本解析与转义、base64 授权的无提权管道、30 个系统代理单元测试。实际修改 `networksetup` 需要管理员确认，没有在无人值守运行中提交。
+- 通过系统授权窗口真实开启、关闭并恢复系统代理，以及修改失败后的自动回滚。已覆盖的部分：真实读取物理网络服务与代理快照、脚本解析与转义、base64 授权的无提权管道、30 个系统代理单元测试。实际修改 `networksetup` 需要管理员确认，没有在无人值守运行中提交，所以事务回滚的真实授权路径仍未实测。
 - 通过系统授权窗口真实启动、停止 root TUN 内核以及经 TUN 转发流量。已覆盖的部分：生成的 TUN 配置通过 `mihomo -t`；`launchctl submit` 在当前 macOS 上以普通用户验证可执行；root 脚本与普通守护脚本共用父子 PID 监控结构，普通守护脚本的强杀恢复已实测。
+- 在系统代理或 TUN 开启时通过 Dock 退出、强杀应用、注销或重启系统，确认系统代理一定被恢复。正常应用内退出、Cmd+Q 与 SIGTERM 已实测；异常退出的系统代理恢复仍受已知限制约束，见 README。
 - 端口冲突的错误提示与回滚。两次尝试（7890 与 7000）都实际绑定成功：测试期间 7890 的原有监听已消失，而 7000 上 AirPlay 与 mihomo 在 macOS 上可以同时绑定；因此没有在真实应用里触发“端口被占用”分支。回滚机制本身已通过非法规则目标触发 `mihomo -t` 失败并验证。
 - Developer ID 签名、Apple 公证、应用自动更新、Intel Mac 产物。
+- 真实注销并重新登录后的“启动时最小化到菜单栏”路径没有执行；开机启动开关本身已在真实应用中开启并关闭。
 - Windows、Android 与 iOS 构建。它们不在本次 macOS 交付范围内。
 
 ## 证据文件
 
-- 单元测试：`src-tauri/src/*.rs` 内的 `#[cfg(test)]` 模块，共 41 项。
+- 单元测试：`src-tauri/src/*.rs` 内的 `#[cfg(test)]` 模块，共 42 项。
 - 界面预览：`docs/screenshots/dashboard-light.png`、`dashboard-dark.png`、`nodes-light.png`、`subscriptions-light.png`、`rules-light.png`、`connections-light.png`、`logs-light.png`、`settings-light.png`、`settings-tun-dark.png`。
+- 发布版原生截图：`docs/screenshots/release-dashboard-native.webp`、`release-nodes-native.webp`。
 - 决策与修正：`decisions.tsv`。
 - 可重跑检查：`scripts/test-all.sh`、`scripts/verify-live-proxy.sh`、`scripts/build-release.sh`。
