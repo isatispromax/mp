@@ -75,7 +75,7 @@ function BootScreen({
         <div className="boot-mark">
           <BrandMark size={72} />
         </div>
-        <div className="boot-title">MyProxy</div>
+        <div className="boot-title">MP</div>
         {error ? (
           <>
             <p className="boot-error">{error}</p>
@@ -113,9 +113,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     () => window.matchMedia("(prefers-color-scheme: dark)").matches,
   );
   const toastTimers = useRef<number[]>([]);
+  const bridgePortRef = useRef<number | null>(null);
 
   const applyBootstrap = useCallback((next: Bootstrap) => {
-    configureClash(next.store.settings);
+    if (bridgePortRef.current === null) return;
+    configureClash(next.store.settings, bridgePortRef.current ?? undefined);
     setBootstrap(next);
     setLoadError(null);
   }, []);
@@ -140,7 +142,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const loadBootstrap = useCallback(async () => {
     try {
-      const next = await appCommands.getBootstrap();
+      const [next, port] = await Promise.all([
+        appCommands.getBootstrap(),
+        appCommands.getClashBridgePort(),
+      ]);
+      bridgePortRef.current = port;
       applyBootstrap(next);
       const auto = await getAutoLaunch();
       setAutoLaunchState(auto);

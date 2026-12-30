@@ -1,10 +1,11 @@
+use crate::bridge;
 use crate::config::{build_config, now_unix};
+use crate::helper;
 use crate::model::{
     AppSettings, Bootstrap, CoreSnapshot, SubscriptionPreview,
 };
 use crate::state::AppState;
 use crate::storage;
-use crate::sysproxy;
 use reqwest::blocking::Client;
 use reqwest::Method;
 use serde_json::{json, Value};
@@ -15,15 +16,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
-const ROOT_JOB_LABEL: &str = "com.myproxy.desktop.core";
 const SUBSCRIPTION_UA: &str = "clash.meta mihomo/1.19.36";
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn core_file_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "mihomo.exe"
+    } else {
+        "mihomo"
+    }
+}
 
 pub fn bin_path(state: &AppState) -> PathBuf {
-    state.data_dir.join("bin").join("mihomo")
+    state.data_dir.join("bin").join(core_file_name())
 }
 
 pub fn core_dir(state: &AppState) -> PathBuf {
@@ -38,10 +50,6 @@ pub fn core_log_path(state: &AppState) -> PathBuf {
     state.data_dir.join("core.log")
 }
 
-pub fn root_log_path(state: &AppState) -> PathBuf {
-    state.data_dir.join("root.log")
-}
-
 pub fn pid_path(state: &AppState) -> PathBuf {
     state.data_dir.join("core.pid")
 }
@@ -50,14 +58,12 @@ pub fn proxy_snapshot_path(state: &AppState) -> PathBuf {
     state.data_dir.join("system_proxy_snapshot.json")
 }
 
-pub fn root_wrapper_path(state: &AppState) -> PathBuf {
-    state.data_dir.join("bin").join("run-core-root.sh")
-}
-
+#[cfg(unix)]
 pub fn user_wrapper_path(state: &AppState) -> PathBuf {
     state.data_dir.join("bin").join("run-core-user.sh")
 }
 
+#[cfg(unix)]
 fn sh_quote(input: &str) -> String {
     format!("'{}'", input.replace('\'', "'\\''"))
 }
@@ -69,7 +75,7 @@ pub fn ensure_runtime_assets(state: &AppState) -> Result<(), String> {
     storage::ensure_private_dir(&core)?;
     storage::ensure_private_dir(&core.join("proxies"))?;
 
-    let src_bin = state.resources_dir.join("bin").join("mihomo");
+    let src_bin = state.resources_dir.join("bin").join(core_file_name());
     if !src_bin.exists() {
         return Err(format!("找不到内置内核文件：{}", src_bin.display()));
     }
@@ -83,6 +89,24 @@ pub fn ensure_runtime_assets(state: &AppState) -> Result<(), String> {
         fs::copy(&src_bin, &dst_bin).map_err(|e| format!("复制内核失败: {e}"))?;
     }
     storage::set_mode(&dst_bin, 0o755)?;
+
+    // Windows 的 mihomo 从可执行文件所在目录加载 wintun.dll；普通内核虽然
+    // 不启用 TUN，也把驱动放在旁边，便于手动排查与内核自检。
+    #[cfg(target_os = "windows")]
+    {
+        let src_wintun = state.resources_dir.join("bin").join("wintun.dll");
+        let dst_wintun = bin_dir.join("wintun.dll");
+        if src_wintun.exists() {
+            let needs_copy = match (fs::metadata(&src_wintun), fs::metadata(&dst_wintun)) {
+                (Ok(src), Ok(dst)) => src.len() != dst.len(),
+                _ => true,
+            };
+            if needs_copy {
+                fs::copy(&src_wintun, &dst_wintun)
+                    .map_err(|e| format!("复制 Wintun 驱动失败: {e}"))?;
+            }
+        }
+    }
 
     let src_geo = state.resources_dir.join("geo");
     for name in ["country.mmdb", "geoip.metadb", "geosite.dat"] {
@@ -104,12 +128,16 @@ pub fn ensure_runtime_assets(state: &AppState) -> Result<(), String> {
 }
 
 fn validate_config_file(state: &AppState) -> Result<(), String> {
-    let output = Command::new(bin_path(state))
+    let mut command = Command::new(bin_path(state));
+    command
         .arg("-d")
         .arg(core_dir(state))
         .arg("-f")
         .arg(config_path(state))
-        .arg("-t")
+        .arg("-t");
+    #[cfg(target_os = "windows")]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = command
         .output()
         .map_err(|e| format!("无法执行内部配置校验: {e}"))?;
     if output.status.success() {
@@ -184,7 +212,8 @@ pub fn clash_request(
     let client = api_client(Duration::from_secs(timeout_secs), true)?;
     let url = format!(
         "http://127.0.0.1:{}{}",
-        settings.controller_port, path
+        bridge::api_port(settings.controller_port),
+        path
     );
     let mut request = client
         .request(method, &url)
@@ -234,7 +263,10 @@ pub fn clash_request(
 
 pub fn api_healthy(settings: &AppSettings) -> Option<String> {
     let client = api_client(Duration::from_millis(700), true).ok()?;
-    let url = format!("http://127.0.0.1:{}/version", settings.controller_port);
+    let url = format!(
+        "http://127.0.0.1:{}/version",
+        bridge::api_port(settings.controller_port)
+    );
     let response = client
         .get(url)
         .bearer_auth(&settings.controller_secret)
@@ -260,7 +292,10 @@ fn wait_for_api(
     timeout: Duration,
 ) -> Result<String, String> {
     let client = api_client(Duration::from_millis(800), true)?;
-    let url = format!("http://127.0.0.1:{}/version", settings.controller_port);
+    let url = format!(
+        "http://127.0.0.1:{}/version",
+        bridge::api_port(settings.controller_port)
+    );
     let deadline = Instant::now() + timeout;
     loop {
         {
@@ -309,13 +344,10 @@ fn read_pid_file(state: &AppState) -> Option<u32> {
 }
 
 fn process_alive(pid: u32) -> bool {
-    let result = unsafe { libc::kill(pid as i32, 0) };
-    if result == 0 {
-        return true;
-    }
-    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    crate::platform::process_alive(pid)
 }
 
+#[cfg(unix)]
 fn write_user_wrapper(state: &AppState) -> Result<(), String> {
     let path = user_wrapper_path(state);
     let script = format!(
@@ -356,9 +388,9 @@ cleanup\n",
     storage::set_mode(&path, 0o755)
 }
 
+#[cfg(unix)]
 fn stop_child_group(child: &mut Child) {
     let pid = child.id() as i32;
-    #[cfg(unix)]
     unsafe {
         libc::kill(-pid, libc::SIGTERM);
     }
@@ -374,13 +406,18 @@ fn stop_child_group(child: &mut Child) {
         }
     }
     if !exited {
-        #[cfg(unix)]
         unsafe {
             libc::kill(-pid, libc::SIGKILL);
         }
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+#[cfg(target_os = "windows")]
+fn stop_child_group(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn spawn_user_watchdog(app: AppHandle, generation: u64) {
@@ -401,6 +438,7 @@ fn spawn_user_watchdog(app: AppHandle, generation: u64) {
                     .map(|code| format!("（退出码 {code}）"))
                     .unwrap_or_default();
                 core.child = None;
+                core.guard = None;
                 core.snapshot = CoreSnapshot {
                     status: "error".into(),
                     version: None,
@@ -409,6 +447,7 @@ fn spawn_user_watchdog(app: AppHandle, generation: u64) {
                     privileged: false,
                 };
                 drop(core);
+                state.bridge.clear_upstream();
                 emit_state(&app);
                 return;
             }
@@ -418,6 +457,7 @@ fn spawn_user_watchdog(app: AppHandle, generation: u64) {
     });
 }
 
+#[cfg(unix)]
 fn spawn_user_core(
     app: &AppHandle,
     state: &AppState,
@@ -430,10 +470,7 @@ fn spawn_user_core(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        command.process_group(0);
-    }
+    command.process_group(0);
     let child = command
         .spawn()
         .map_err(|e| format!("启动内核守护进程失败: {e}"))?;
@@ -447,81 +484,72 @@ fn spawn_user_core(
     Ok(())
 }
 
-fn write_root_wrapper(state: &AppState) -> Result<(), String> {
-    let path = root_wrapper_path(state);
-    let script = format!(
-        "#!/bin/sh\n\
-APP_PID={app_pid}\n\
-CORE={core}\n\
-DATA={data}\n\
-CONF={conf}\n\
-LOG={log}\n\
-PIDFILE={pidfile}\n\
-rm -f \"$PIDFILE\"\n\
-\"$CORE\" -d \"$DATA\" -f \"$CONF\" >>\"$LOG\" 2>&1 &\n\
-CPID=$!\n\
-printf '%s\\n' \"$CPID\" > \"$PIDFILE\"\n\
-while kill -0 \"$APP_PID\" 2>/dev/null; do\n\
-  if ! kill -0 \"$CPID\" 2>/dev/null; then break; fi\n\
-  sleep 2\n\
-done\n\
-kill \"$CPID\" 2>/dev/null || true\n\
-wait \"$CPID\" 2>/dev/null || true\n\
-rm -f \"$PIDFILE\"\n",
-        app_pid = std::process::id(),
-        core = sh_quote(&bin_path(state).to_string_lossy()),
-        data = sh_quote(&core_dir(state).to_string_lossy()),
-        conf = sh_quote(&config_path(state).to_string_lossy()),
-        log = sh_quote(&core_log_path(state).to_string_lossy()),
-        pidfile = sh_quote(&pid_path(state).to_string_lossy()),
-    );
-    storage::write_private_file(&path, script.as_bytes())?;
-    storage::set_mode(&path, 0o700)
+#[cfg(target_os = "windows")]
+fn spawn_user_core(
+    app: &AppHandle,
+    state: &AppState,
+    generation: u64,
+) -> Result<(), String> {
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(core_log_path(state))
+        .map_err(|e| format!("无法写入内核日志: {e}"))?;
+    let stderr_log = log
+        .try_clone()
+        .map_err(|e| format!("无法准备内核日志: {e}"))?;
+    let mut command = Command::new(bin_path(state));
+    command
+        .arg("-d")
+        .arg(core_dir(state))
+        .arg("-f")
+        .arg(config_path(state))
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(stderr_log))
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("启动内核失败: {e}"))?;
+    let guard = match crate::platform::ProcessGuard::assign(&child) {
+        Ok(guard) => guard,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    {
+        let mut core = state.core.lock().unwrap();
+        core.snapshot.pid = Some(child.id());
+        core.child = Some(child);
+        core.guard = Some(guard);
+    }
+    spawn_user_watchdog(app.clone(), generation);
+    Ok(())
 }
 
-fn start_root_core(state: &AppState) -> Result<(), String> {
-    write_root_wrapper(state)?;
-    let script = format!(
-        "#!/bin/sh\n\
-/bin/launchctl remove {label} >/dev/null 2>&1 || true\n\
-rm -f {pidfile}\n\
-i=0\n\
-until /bin/launchctl submit -l {label} -o {rootlog} -e {rootlog} -- /bin/sh {wrapper}; do\n\
-  i=$((i+1))\n\
-  if [ \"$i\" -ge 3 ]; then exit 1; fi\n\
-  sleep 1\n\
-  /bin/launchctl remove {label} >/dev/null 2>&1 || true\n\
-done\n",
-        label = sh_quote(ROOT_JOB_LABEL),
-        pidfile = sh_quote(&pid_path(state).to_string_lossy()),
-        rootlog = sh_quote(&root_log_path(state).to_string_lossy()),
-        wrapper = sh_quote(&root_wrapper_path(state).to_string_lossy()),
-    );
-    sysproxy::run_admin_script(&script)
-        .map(|_| ())
-        .map_err(|e| format!("以管理员权限启动 TUN 内核失败：{e}"))
+fn start_root_core(state: &AppState) -> Result<u32, String> {
+    let store = state.store.lock().unwrap().clone();
+    helper::start_tun(
+        &state.resources_dir,
+        &state.data_dir,
+        std::process::id(),
+        &store,
+    )
+    .map_err(|e| format!("以管理员权限启动 TUN 内核失败：{e}"))
 }
 
 fn stop_root_core(state: &AppState) -> Result<(), String> {
-    let script = format!(
-        "#!/bin/sh\n\
-/bin/launchctl remove {label} >/dev/null 2>&1 || true\n\
-PIDFILE={pidfile}\n\
-CORE={core}\n\
-if [ -f \"$PIDFILE\" ]; then\n\
-  PID=$(/bin/cat \"$PIDFILE\" 2>/dev/null || true)\n\
-  if [ -n \"$PID\" ] && /bin/ps -p \"$PID\" -o command= 2>/dev/null | /usr/bin/grep -F \"$CORE\" >/dev/null 2>&1; then\n\
-    /bin/kill \"$PID\" 2>/dev/null || true\n\
-  fi\n\
-fi\n\
-rm -f \"$PIDFILE\"\n",
-        label = sh_quote(ROOT_JOB_LABEL),
-        pidfile = sh_quote(&pid_path(state).to_string_lossy()),
-        core = sh_quote(&bin_path(state).to_string_lossy()),
-    );
-    sysproxy::run_admin_script(&script)
-        .map(|_| ())
+    helper::stop_tun(&state.resources_dir, &state.data_dir)
         .map_err(|e| format!("停止 TUN 内核失败：{e}"))
+}
+
+fn privileged_log_tail(state: &AppState, max_lines: usize) -> String {
+    helper::tun_logs(&state.resources_dir, &state.data_dir, max_lines)
+        .unwrap_or_default()
+        .join("\n")
 }
 
 fn spawn_root_watchdog(app: AppHandle, generation: u64, settings: AppSettings) {
@@ -540,7 +568,7 @@ fn spawn_root_watchdog(app: AppHandle, generation: u64, settings: AppSettings) {
             break;
         }
         let alive = match pid {
-            Some(pid) => process_alive(pid),
+            Some(pid) => process_alive(pid) || api_healthy(&settings).is_some(),
             None => api_healthy(&settings).is_some(),
         };
         if alive {
@@ -562,6 +590,7 @@ fn spawn_root_watchdog(app: AppHandle, generation: u64, settings: AppSettings) {
             }
         };
         if changed {
+            state.bridge.clear_upstream();
             emit_state(&app);
         }
         break;
@@ -628,7 +657,15 @@ fn record_start_error(app: &AppHandle, state: &AppState, message: &str) -> Strin
 }
 
 fn cleanup_failed_start(state: &AppState, privileged: bool) {
-    let child = state.core.lock().unwrap().child.take();
+    state.bridge.clear_upstream();
+    thread::sleep(Duration::from_millis(30));
+    let (child, guard) = {
+        let mut core = state.core.lock().unwrap();
+        (core.child.take(), core.guard.take())
+    };
+    if let Some(guard) = guard {
+        guard.terminate();
+    }
     if let Some(mut child) = child {
         stop_child_group(&mut child);
     }
@@ -649,6 +686,12 @@ pub fn stop_core_locked(app: &AppHandle, state: &AppState) -> Result<(), String>
     };
     let active = has_child || privileged || matches!(status.as_str(), "running" | "starting");
     if !active {
+        state.bridge.clear_upstream();
+        thread::sleep(Duration::from_millis(30));
+        // The in-memory snapshot can be reset while a privileged core is
+        // still alive (for example after a failed start). Make sure no
+        // orphaned TUN core keeps holding the controller port.
+        let _ = helper::stop_tun(&state.resources_dir, &state.data_dir);
         if status != "stopped" {
             {
                 let mut core = state.core.lock().unwrap();
@@ -668,10 +711,16 @@ pub fn stop_core_locked(app: &AppHandle, state: &AppState) -> Result<(), String>
     }
     emit_state(app);
 
-    let child = {
+    state.bridge.clear_upstream();
+    thread::sleep(Duration::from_millis(30));
+
+    let (child, guard) = {
         let mut core = state.core.lock().unwrap();
-        core.child.take()
+        (core.child.take(), core.guard.take())
     };
+    if let Some(guard) = guard {
+        guard.terminate();
+    }
     if let Some(mut child) = child {
         stop_child_group(&mut child);
     }
@@ -708,7 +757,20 @@ pub fn start_core_locked(app: &AppHandle, state: &AppState) -> Result<CoreSnapsh
     if let Err(error) = validate_config_file(state) {
         return Err(record_start_error(app, state, &error));
     }
-    if !wait_ports_free(&store.settings, Duration::from_millis(2500)) {
+    if !wait_ports_free(&store.settings, Duration::from_secs(3)) {
+        {
+            let mut core = state.core.lock().unwrap();
+            core.snapshot = CoreSnapshot {
+                status: "starting".into(),
+                version: None,
+                pid: None,
+                message: Some("正在等待旧内核释放端口，随后会自动继续启动".into()),
+                privileged: store.settings.tun_enabled,
+            };
+        }
+        emit_state(app);
+    }
+    if !wait_ports_free(&store.settings, Duration::from_secs(32)) {
         let message = if !port_available(store.settings.mixed_port, store.settings.allow_lan) {
             format!(
                 "混合端口 {} 已被占用，请关闭占用程序或在设置中更换端口",
@@ -724,7 +786,6 @@ pub fn start_core_locked(app: &AppHandle, state: &AppState) -> Result<CoreSnapsh
     }
 
     storage::write_private_file(&core_log_path(state), b"")?;
-    let _ = fs::remove_file(root_log_path(state));
     let _ = fs::remove_file(pid_path(state));
     let generation = {
         let mut core = state.core.lock().unwrap();
@@ -744,15 +805,24 @@ pub fn start_core_locked(app: &AppHandle, state: &AppState) -> Result<CoreSnapsh
     }
     emit_state(app);
 
-    let spawn_result: Result<(), String> = if privileged {
-        start_root_core(state)
+    state.bridge.set_upstream(store.settings.controller_port);
+    let privileged_pid = if privileged {
+        match start_root_core(state) {
+            Ok(pid) => Some(pid),
+            Err(error) => {
+                state.bridge.clear_upstream();
+                let message = format!("无法启动代理内核：{error}");
+                return Err(record_start_error(app, state, &message));
+            }
+        }
     } else {
-        spawn_user_core(app, state, generation)
+        if let Err(error) = spawn_user_core(app, state, generation) {
+            state.bridge.clear_upstream();
+            let message = format!("无法启动代理内核：{error}");
+            return Err(record_start_error(app, state, &message));
+        }
+        None
     };
-    if let Err(error) = spawn_result {
-        let message = format!("无法启动代理内核：{error}");
-        return Err(record_start_error(app, state, &message));
-    }
 
     let version = match wait_for_api(
         app,
@@ -766,7 +836,11 @@ pub fn start_core_locked(app: &AppHandle, state: &AppState) -> Result<CoreSnapsh
     ) {
         Ok(version) => version,
         Err(error) => {
-            let tail = read_log_tail(&core_log_path(state), 12);
+            let tail = if privileged {
+                privileged_log_tail(state, 12)
+            } else {
+                read_log_tail(&core_log_path(state), 12)
+            };
             cleanup_failed_start(state, privileged);
             let mut message = format!("内核启动失败：{error}");
             if !tail.is_empty() {
@@ -777,7 +851,9 @@ pub fn start_core_locked(app: &AppHandle, state: &AppState) -> Result<CoreSnapsh
         }
     };
 
-    let pid = read_pid_file(state).or_else(|| state.core.lock().unwrap().snapshot.pid);
+    let pid = privileged_pid
+        .or_else(|| read_pid_file(state))
+        .or_else(|| state.core.lock().unwrap().snapshot.pid);
     let snapshot = CoreSnapshot {
         status: "running".into(),
         version: Some(version),
@@ -1027,6 +1103,7 @@ mod tests {
         assert!(sanitized_url("not a url").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn shell_quoting_is_safe() {
         assert_eq!(sh_quote("plain"), "'plain'");

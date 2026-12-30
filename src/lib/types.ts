@@ -50,6 +50,7 @@ export interface Subscription {
   url: string;
   enabled: boolean;
   autoUpdate: boolean;
+  updateIntervalMin?: number | null;
   createdAt: number;
   updatedAt?: number | null;
   nodeCount?: number | null;
@@ -195,7 +196,7 @@ export interface ToastMessage {
 }
 
 export interface BackupFile {
-  app: "MyProxy";
+  app: "MP";
   version: number;
   store: AppStore;
 }

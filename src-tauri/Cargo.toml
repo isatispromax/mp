@@ -1,13 +1,13 @@
 [package]
-name = "myproxy"
+name = "mp"
 version = "0.1.0"
-description = "MyProxy desktop proxy client"
-authors = ["MyProxy"]
+description = "MP desktop proxy client"
+authors = ["MP"]
 edition = "2021"
 rust-version = "1.77.2"
 
 [lib]
-name = "myproxy_lib"
+name = "mp_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -26,6 +26,21 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rand = "0.8"
 base64 = "0.22"
 url = "2"
-libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 signal-hook = "0.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+sha2 = "0.10"
+winreg = "0.55"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinInet",
+  "Win32_System_JobObjects",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

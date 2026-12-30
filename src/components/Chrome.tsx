@@ -24,11 +24,9 @@ export function TopBar() {
   const { page, core, settings, connected, clashError } = useApp();
   const hasError = core.status === "error" || Boolean(clashError);
   return (
-    <header className="topbar" data-tauri-drag-region>
-      <div className="topbar-left" data-tauri-drag-region>
-        <span className="topbar-page" data-tauri-drag-region>
-          {PAGE_TITLES[page]}
-        </span>
+    <header className="topbar" data-tauri-drag-region="deep">
+      <div className="topbar-left">
+        <span className="topbar-page">{PAGE_TITLES[page]}</span>
       </div>
       <div className="topbar-right">
         <span className="topbar-chip topbar-chip-quiet">{modeLabel(settings.mode)}</span>
@@ -122,7 +120,7 @@ export function ExitGuard() {
         <p className="exit-block-hint">
           {exitError?.includes("后台操作")
             ? "请等待订阅更新或内核启动完成后再退出。"
-            : "请先在设置中关闭系统代理或 TUN 模式，或允许管理员授权，然后再次退出。"}
+            : "请先在设置中关闭系统代理或 TUN 模式，或完成特权助手授权，然后再次退出。"}
         </p>
       </div>
     </Modal>

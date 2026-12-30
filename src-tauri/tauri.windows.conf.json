@@ -1,0 +1,17 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "resources": {
+      "resources/bin/mihomo.exe": "bin/mihomo.exe",
+      "resources/bin/wintun.dll": "bin/wintun.dll",
+      "resources/geo/": "geo/"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

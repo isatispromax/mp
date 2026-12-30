@@ -1,5 +1,6 @@
 use crate::config::{config_differs_for_engine, new_subscription_id, now_unix, random_hex};
 use crate::engine;
+use crate::helper;
 use crate::model::{
     normalize_custom_rules, AppSettings, AppStore, BackupFile, Bootstrap, Subscription,
     SubscriptionPreview, STORE_VERSION,
@@ -126,6 +127,7 @@ fn add_subscription_blocking(
     state: &AppState,
     name: String,
     url: String,
+    update_interval_min: Option<u32>,
 ) -> Result<Bootstrap, String> {
     let name = validate_name(&name)?;
     engine::sanitized_url(&url)?;
@@ -141,15 +143,18 @@ fn add_subscription_blocking(
         id = new_subscription_id();
     }
     let mut new_store = old_store.clone();
-    new_store.subscriptions.push(Subscription {
+    let subscription = Subscription {
         id,
         name,
         url: url.trim().to_string(),
         enabled: true,
         auto_update: true,
+        update_interval_min,
         created_at: now_unix(),
         ..Default::default()
-    });
+    };
+    subscription.validate()?;
+    new_store.subscriptions.push(subscription);
     commit_restart(app, state, &old_store, &new_store)
 }
 
@@ -160,6 +165,7 @@ fn update_subscription_blocking(
     name: String,
     url: String,
     auto_update: bool,
+    update_interval_min: Option<u32>,
 ) -> Result<Bootstrap, String> {
     let name = validate_name(&name)?;
     engine::sanitized_url(&url)?;
@@ -176,6 +182,8 @@ fn update_subscription_blocking(
         sub.name = name;
         sub.url = url.trim().to_string();
         sub.auto_update = auto_update;
+        sub.update_interval_min = update_interval_min;
+        sub.validate()?;
         if url_changed {
             sub.updated_at = None;
             sub.node_count = None;
@@ -366,18 +374,22 @@ fn set_system_proxy_blocking(
         let bytes = serde_json::to_vec_pretty(&original)
             .map_err(|e| format!("保存系统代理快照失败: {e}"))?;
         storage::write_private_file(&snapshot_path, &bytes)?;
-        let script = sysproxy::apply_script(
+        if let Err(error) = helper::apply_system_proxy(
+            &state.resources_dir,
+            &state.data_dir,
             &services,
-            "127.0.0.1",
             old_store.settings.mixed_port,
             &old_store.settings.system_proxy_bypass,
-        );
-        if let Err(error) = sysproxy::run_admin_script(&script) {
-            if error.contains("已取消管理员授权") {
+        ) {
+            if error.contains("已取消管理员授权") || error.contains("安装特权助手失败") {
                 let _ = fs::remove_file(&snapshot_path);
                 return Err(error);
             }
-            return match sysproxy::restore(&original) {
+            return match helper::restore_system_proxy(
+                &state.resources_dir,
+                &state.data_dir,
+                &original,
+            ) {
                 Ok(()) => {
                     let _ = fs::remove_file(&snapshot_path);
                     Err(format!("{error}\n系统代理修改未完成，已恢复原设置。"))
@@ -395,7 +407,11 @@ fn set_system_proxy_blocking(
         let mut new_store = old_store.clone();
         new_store.settings.system_proxy_enabled = true;
         if let Err(error) = save_new_store(app, state, &new_store) {
-            return match sysproxy::restore(&original) {
+            return match helper::restore_system_proxy(
+                &state.resources_dir,
+                &state.data_dir,
+                &original,
+            ) {
                 Ok(()) => {
                     let _ = fs::remove_file(&snapshot_path);
                     Err(format!("{error}\n系统代理设置已恢复。"))
@@ -417,10 +433,10 @@ fn set_system_proxy_blocking(
                 .map_err(|e| format!("读取系统代理快照失败: {e}"))?;
             let snapshot: sysproxy::ProxySnapshot = serde_json::from_slice(&bytes)
                 .map_err(|e| format!("系统代理快照损坏: {e}"))?;
-            sysproxy::restore(&snapshot)?;
+            helper::restore_system_proxy(&state.resources_dir, &state.data_dir, &snapshot)?;
             let _ = fs::remove_file(&snapshot_path);
         } else {
-            disable_system_proxies_fallback()?;
+            disable_system_proxies_fallback(&state.resources_dir, &state.data_dir)?;
         }
         let mut new_store = old_store;
         new_store.settings.system_proxy_enabled = false;
@@ -429,23 +445,12 @@ fn set_system_proxy_blocking(
     }
 }
 
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-pub(crate) fn disable_system_proxies_fallback() -> Result<(), String> {
+pub(crate) fn disable_system_proxies_fallback(
+    resources_dir: &Path,
+    data_dir: &Path,
+) -> Result<(), String> {
     let services = sysproxy::list_physical_services()?;
-    let mut script = String::from("#!/bin/sh\n");
-    for service in services {
-        let service = shell_quote(&service);
-        script.push_str(&format!(
-            "/usr/sbin/networksetup -setwebproxystate {service} off\n\
-/usr/sbin/networksetup -setsecurewebproxystate {service} off\n\
-/usr/sbin/networksetup -setsocksfirewallproxystate {service} off\n"
-        ));
-    }
-    sysproxy::run_admin_script(&script)?;
-    Ok(())
+    helper::disable_system_proxy(resources_dir, data_dir, &services)
 }
 
 fn recover_after_failed_switch(
@@ -516,7 +521,7 @@ fn update_geo_blocking(_app: &AppHandle, state: &AppState) -> Result<(), String>
 fn export_backup_blocking(state: &AppState, path: String) -> Result<(), String> {
     let store = state.store.lock().unwrap().clone();
     let backup = BackupFile {
-        app: "MyProxy".into(),
+        app: "MP".into(),
         version: 1,
         store,
     };
@@ -537,8 +542,8 @@ fn read_backup(path: &str) -> Result<AppStore, String> {
     let bytes = fs::read(path_ref).map_err(|e| format!("无法读取备份文件: {e}"))?;
     let backup: BackupFile =
         serde_json::from_slice(&bytes).map_err(|_| "备份文件格式无效".to_string())?;
-    if backup.app != "MyProxy" || backup.version != 1 {
-        return Err("这不是可识别的 MyProxy 备份文件".into());
+    if !matches!(backup.app.as_str(), "MP" | "MyProxy") || backup.version != 1 {
+        return Err("这不是可识别的 MP 备份文件".into());
     }
     let mut store = backup.store;
     if store.subscriptions.len() > 100 {
@@ -575,6 +580,7 @@ fn read_backup(path: &str) -> Result<AppStore, String> {
         if sub.created_at == 0 {
             sub.created_at = now_unix();
         }
+        sub.validate()?;
     }
     Ok(store)
 }
@@ -598,6 +604,7 @@ fn reset_app_blocking(app: &AppHandle, state: &AppState) -> Result<Bootstrap, St
         return Err("请先断开连接，再重置应用".into());
     }
     engine::stop_core_locked(app, state)?;
+    let _ = helper::clear_runtime(&state.resources_dir, &state.data_dir);
     let data_dir = &state.data_dir;
     for name in [
         "store.json",
@@ -628,8 +635,16 @@ pub fn get_bootstrap(app: AppHandle) -> Result<Bootstrap, String> {
 }
 
 #[tauri::command]
+pub fn get_clash_bridge_port(app: AppHandle) -> u16 {
+    app.state::<AppState>().bridge.port()
+}
+
+#[tauri::command]
 pub fn get_core_logs(app: AppHandle) -> Result<Vec<String>, String> {
     let state = app.state::<AppState>();
+    if state.core.lock().unwrap().snapshot.privileged {
+        return helper::tun_logs(&state.resources_dir, &state.data_dir, 400);
+    }
     if let Ok(content) = fs::read_to_string(engine::core_log_path(&state)) {
         let lines: Vec<String> = content
             .lines()
@@ -663,9 +678,10 @@ pub async fn add_subscription(
     app: AppHandle,
     name: String,
     url: String,
+    update_interval_min: Option<u32>,
 ) -> Result<Bootstrap, String> {
     with_proc(app, move |app, state| {
-        add_subscription_blocking(app, state, name, url)
+        add_subscription_blocking(app, state, name, url, update_interval_min)
     })
     .await
 }
@@ -677,9 +693,18 @@ pub async fn update_subscription(
     name: String,
     url: String,
     auto_update: bool,
+    update_interval_min: Option<u32>,
 ) -> Result<Bootstrap, String> {
     with_proc(app, move |app, state| {
-        update_subscription_blocking(app, state, id, name, url, auto_update)
+        update_subscription_blocking(
+            app,
+            state,
+            id,
+            name,
+            url,
+            auto_update,
+            update_interval_min,
+        )
     })
     .await
 }
@@ -803,8 +828,25 @@ pub async fn reset_app(app: AppHandle) -> Result<Bootstrap, String> {
 #[tauri::command]
 pub async fn open_data_dir(app: AppHandle) -> Result<(), String> {
     with_blocking(app, move |_app, state| {
-        Command::new("open")
-            .arg(&state.data_dir)
+        #[cfg(target_os = "windows")]
+        let mut command = {
+            let mut command = Command::new("explorer.exe");
+            command.arg(&state.data_dir);
+            command
+        };
+        #[cfg(target_os = "macos")]
+        let mut command = {
+            let mut command = Command::new("open");
+            command.arg(&state.data_dir);
+            command
+        };
+        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        let mut command = {
+            let mut command = Command::new("xdg-open");
+            command.arg(&state.data_dir);
+            command
+        };
+        command
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("无法打开数据目录: {e}"))

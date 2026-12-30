@@ -1,10 +1,16 @@
+mod bridge;
 mod commands;
 mod config;
 mod engine;
+pub mod helper;
 mod model;
+mod platform;
 mod state;
 mod storage;
 mod sysproxy;
+mod winproxy;
+#[cfg(target_os = "windows")]
+mod winhelper;
 
 use crate::state::AppState;
 use std::sync::atomic::Ordering;
@@ -45,7 +51,7 @@ fn tray_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let direct = MenuItem::with_id(app, "tray-direct", "直连模式", true, None::<&str>)?;
     let mode = Submenu::with_items(app, "代理模式", true, &[&rule, &global, &direct])?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "tray-quit", "退出 MyProxy", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray-quit", "退出 MP", true, None::<&str>)?;
     Menu::with_items(
         app,
         &[
@@ -93,15 +99,14 @@ pub(crate) fn sync_tray_menu(app: &AppHandle) {
     } else {
         "引擎未就绪"
     };
-    let _ = tray.set_tooltip(Some(format!("MyProxy · {mode_label} · {state_label}")));
+    let _ = tray.set_tooltip(Some(format!("MP · {mode_label} · {state_label}")));
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = tray_menu(app)?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
-    TrayIconBuilder::with_id(TRAY_ID)
-        .icon_templated(icon)
-        .tooltip("MyProxy")
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("MP")
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -123,13 +128,22 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             {
                 show_main(tray.app_handle());
             }
-        })
-        .build(app)?;
+        });
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.icon_templated(icon);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.icon(icon);
+    }
+    builder.build(app)?;
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn setup_app_menu(app: &mut tauri::App) -> tauri::Result<()> {
-    let about = PredefinedMenuItem::about(app, Some("关于 MyProxy"), None)?;
+    let about = PredefinedMenuItem::about(app, Some("关于 MP"), None)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let preferences = MenuItem::with_id(
         app,
@@ -139,20 +153,20 @@ fn setup_app_menu(app: &mut tauri::App) -> tauri::Result<()> {
         Some("CmdOrCtrl+,"),
     )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let hide = PredefinedMenuItem::hide(app, Some("隐藏 MyProxy"))?;
+    let hide = PredefinedMenuItem::hide(app, Some("隐藏 MP"))?;
     let hide_others = PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?;
     let show_all = PredefinedMenuItem::show_all(app, Some("全部显示"))?;
     let sep3 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(
         app,
         "app-quit",
-        "退出 MyProxy",
+        "退出 MP",
         true,
         Some("CmdOrCtrl+Q"),
     )?;
     let app_menu = Submenu::with_items(
         app,
-        "MyProxy",
+        "MP",
         true,
         &[
             &about,
@@ -224,7 +238,7 @@ fn startup_engine(app: AppHandle) {
                 let _ = engine::start_core_locked(&app, &state);
             }
         } else if let Err(error) = engine::start_core_locked(&app, &state) {
-            eprintln!("MyProxy: core start failed: {error}");
+            eprintln!("MP: core start failed: {error}");
         }
     });
 }
@@ -256,9 +270,11 @@ fn cleanup_for_exit(app: &AppHandle, lock_timeout: Duration) -> Result<(), Strin
                     serde_json::from_slice::<sysproxy::ProxySnapshot>(&bytes)
                         .map_err(|e| format!("系统代理快照损坏: {e}"))
                 })
-                .and_then(|snapshot| sysproxy::restore(&snapshot))
+                .and_then(|snapshot| {
+                    helper::restore_system_proxy(&state.resources_dir, &state.data_dir, &snapshot)
+                })
         } else {
-            commands::disable_system_proxies_fallback()
+            commands::disable_system_proxies_fallback(&state.resources_dir, &state.data_dir)
         };
         match result {
             Ok(()) => {
@@ -302,6 +318,7 @@ fn cleanup_for_exit(app: &AppHandle, lock_timeout: Duration) -> Result<(), Strin
     }
 }
 
+#[cfg(unix)]
 fn install_signal_cleanup(app: AppHandle) {
     use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::Signals;
@@ -315,13 +332,13 @@ fn install_signal_cleanup(app: AppHandle) {
                 let state = app.state::<AppState>();
                 if !state.exiting.swap(true, Ordering::SeqCst) {
                     if let Err(error) = cleanup_for_exit(&app, Duration::from_millis(800)) {
-                        eprintln!("MyProxy: cleanup on termination signal failed: {error}");
+                        eprintln!("MP: cleanup on termination signal failed: {error}");
                     }
                 }
                 std::process::exit(0);
             });
         }
-        Err(error) => eprintln!("MyProxy: failed to install signal handlers: {error}"),
+        Err(error) => eprintln!("MP: failed to install signal handlers: {error}"),
     }
 }
 
@@ -338,6 +355,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap,
+            commands::get_clash_bridge_port,
             commands::get_core_logs,
             commands::preview_subscription,
             commands::add_subscription,
@@ -364,6 +382,7 @@ pub fn run() {
             let state = AppState::new(&handle).map_err(Box::<dyn std::error::Error>::from)?;
             let launch_minimized = state.store.lock().unwrap().settings.launch_minimized;
             app.manage(state);
+            #[cfg(target_os = "macos")]
             setup_app_menu(app)?;
             setup_tray(&handle)?;
             let hidden_arg = std::env::args().any(|arg| arg == "--hidden");
@@ -371,6 +390,7 @@ pub fn run() {
                 show_main(&handle);
             }
             startup_engine(handle.clone());
+            #[cfg(unix)]
             install_signal_cleanup(handle);
             Ok(())
         })
@@ -391,7 +411,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building MyProxy");
+        .expect("error while building MP");
 
     app.run(|app_handle, event| match event {
         RunEvent::ExitRequested { api, .. } => {

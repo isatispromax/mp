@@ -159,6 +159,15 @@ export function SettingsPage() {
     notify,
     resolvedTheme,
   } = useApp();
+  const isWindows = bootstrap.platform === "windows";
+  const trayLabel = isWindows ? "系统托盘" : "菜单栏";
+  const closeButtonPosition = isWindows ? "右上角" : "左上角";
+  const platformLabel =
+    bootstrap.platform === "windows"
+      ? "Windows"
+      : bootstrap.platform === "macos"
+        ? "macOS"
+        : bootstrap.platform;
   const { busy, run } = useTask();
   const [section, setSection] = useState<SectionId>("general");
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -225,19 +234,37 @@ export function SettingsPage() {
   };
 
   const toggleSystemProxy = async (next: boolean) =>
-    run("system", () => appCommands.setSystemProxy(next), {
-      success: next ? "系统代理已接管" : "系统代理已关闭",
-      errorTitle: next ? "开启系统代理失败" : "关闭系统代理失败",
-    });
+    run(
+      "system",
+      async () => {
+        if (next && settings.tunEnabled) {
+          await appCommands.setTunEnabled(false);
+        }
+        return appCommands.setSystemProxy(next);
+      },
+      {
+        success: next ? "系统代理已接管" : "系统代理已关闭",
+        errorTitle: next ? "开启系统代理失败" : "关闭系统代理失败",
+      },
+    );
 
   const toggleTun = async (next: boolean) =>
-    run("tun", () => appCommands.setTunEnabled(next), {
-      success: next ? "TUN 模式已开启" : "TUN 模式已关闭",
-      errorTitle: next ? "开启 TUN 失败" : "关闭 TUN 失败",
-      onSuccess: () => {
-        window.setTimeout(() => void refreshClash(), 1200);
+    run(
+      "tun",
+      async () => {
+        if (next && settings.systemProxyEnabled) {
+          await appCommands.setSystemProxy(false);
+        }
+        return appCommands.setTunEnabled(next);
       },
-    });
+      {
+        success: next ? "TUN 模式已开启" : "TUN 模式已关闭",
+        errorTitle: next ? "开启 TUN 失败" : "关闭 TUN 失败",
+        onSuccess: () => {
+          window.setTimeout(() => void refreshClash(), 1200);
+        },
+      },
+    );
 
   const toggleAutoLaunch = async (next: boolean) => {
     setLaunchBusy(true);
@@ -246,7 +273,7 @@ export function SettingsPage() {
       notify({
         tone: "success",
         title: actual ? "已开启开机自动启动" : "已关闭开机自动启动",
-        detail: actual ? "登录 macOS 后会在后台启动 MyProxy。" : undefined,
+        detail: actual ? `登录 ${isWindows ? "Windows" : "macOS"} 后会在后台启动 MP。` : undefined,
       });
     } catch (error) {
       notify({ tone: "error", title: "修改开机启动失败", detail: errorMessage(error) });
@@ -372,7 +399,7 @@ export function SettingsPage() {
           })}
           <div className="settings-nav-note">
             <div className="settings-nav-note-title">修改何时生效</div>
-            <p>外观、菜单栏等界面偏好立即保存；端口、DNS、TUN 等内核配置需要点击“保存并应用”。</p>
+            <p>外观、{trayLabel}等界面偏好立即保存；端口、DNS、TUN 等内核配置需要点击“保存并应用”。</p>
           </div>
         </nav>
 
@@ -426,24 +453,24 @@ export function SettingsPage() {
 
               <Card className="settings-card">
                 <div className="settings-card-head">
-                  <h3>启动与菜单栏</h3>
-                  <span>开机启动由 macOS 登录项管理。</span>
+                  <h3>启动与{trayLabel}</h3>
+                  <span>开机启动由 {isWindows ? "Windows 当前用户的启动项" : "macOS 登录项"}管理。</span>
                 </div>
                 <div className="settings-rows">
                   <SettingRow
-                    title="关闭窗口时保留在菜单栏"
-                    description="点击窗口左上角关闭按钮时隐藏窗口，代理继续运行。使用菜单栏中的“退出”才会真正退出。"
+                    title={`关闭窗口时保留在${trayLabel}`}
+                    description={`点击窗口${closeButtonPosition}关闭按钮时隐藏窗口，代理继续运行。使用${trayLabel}菜单中的“退出”才会真正退出。`}
                     control={
                       <Switch
                         checked={draft.closeToTray}
                         onChange={(next) => patch({ closeToTray: next })}
-                        label="关闭窗口时保留在菜单栏"
+                        label={`关闭窗口时保留在${trayLabel}`}
                       />
                     }
                   />
                   <SettingRow
                     title="开机自动启动"
-                    description="登录 macOS 后自动启动 MyProxy。立即生效，无需点击保存。"
+                    description={`登录 ${isWindows ? "Windows" : "macOS"} 后自动启动 MP。立即生效，无需点击保存。`}
                     control={
                       <Switch
                         checked={autoLaunch}
@@ -454,7 +481,7 @@ export function SettingsPage() {
                     }
                   />
                   <SettingRow
-                    title="启动时最小化到菜单栏"
+                    title={`启动时最小化到${trayLabel}`}
                     description={
                       autoLaunch
                         ? "仅开机自动启动时生效，手动打开应用仍会显示窗口。"
@@ -465,7 +492,7 @@ export function SettingsPage() {
                         checked={draft.launchMinimized}
                         onChange={(next) => patch({ launchMinimized: next })}
                         disabled={!autoLaunch}
-                        label="启动时最小化到菜单栏"
+                        label={`启动时最小化到${trayLabel}`}
                       />
                     }
                   />
@@ -480,7 +507,7 @@ export function SettingsPage() {
                 <div className="settings-form-grid">
                   <Field
                     label="订阅自动更新周期"
-                    hint="范围 15 到 10080 分钟。内核会按此周期重新下载订阅。"
+                    hint="全局默认周期，范围 15 到 10080 分钟。可在订阅编辑中为单条订阅单独设置。"
                   >
                     <div className="input-unit">
                       <Input
@@ -648,7 +675,11 @@ export function SettingsPage() {
             <div className="settings-section">
               <SectionIntro
                 title="系统代理"
-                description="由 macOS 网络服务接管 HTTP、HTTPS 与 SOCKS 流量。启用时系统会弹出管理员授权窗口。"
+                description={
+                  isWindows
+                    ? "由当前用户的 Windows 代理设置接管 HTTP、HTTPS 与 SOCKS 流量，无需管理员权限。浏览器与大多数桌面应用会自动遵循该设置。"
+                    : "由 macOS 网络服务接管 HTTP、HTTPS 与 SOCKS 流量。首次启用会请求一次管理员授权安装特权助手，之后开关无需再输入密码。"
+                }
               />
               <Card className="settings-card status-card">
                 <div className="status-card-main">
@@ -662,17 +693,18 @@ export function SettingsPage() {
                     <div className="status-card-desc">
                       {settings.systemProxyEnabled
                         ? `HTTP、HTTPS 与 SOCKS 已指向 127.0.0.1:${settings.mixedPort}。`
-                        : "开启后会为已启用的物理网络服务设置代理，并保存原始设置用于退出时恢复。"}
+                        : isWindows
+                          ? "开启后会写入当前用户的 Windows 代理设置，并保存原始设置用于退出时恢复。"
+                          : "开启后会为已启用的物理网络服务设置代理，并保存原始设置用于退出时恢复。首次使用只需授权安装一次助手。"}
                     </div>
                   </div>
                   <div className="status-card-action">
-                    {busy === "system" && <span className="inline-busy">等待系统授权…</span>}
+                    {busy === "system" && <span className="inline-busy">正在应用…</span>}
                     <Switch
                       checked={settings.systemProxyEnabled}
                       onChange={(next) => void toggleSystemProxy(next)}
                       disabled={
                         (!running && !settings.systemProxyEnabled) ||
-                        settings.tunEnabled ||
                         busy === "tun"
                       }
                       busy={busy === "system"}
@@ -700,7 +732,11 @@ export function SettingsPage() {
                 </div>
                 <Field
                   label="不经过代理的域名与网段"
-                  hint="每行一条。支持 localhost、*.local、10.0.0.0/8 与 <local>。保存后，需要在总览重新开关一次系统代理才会把新列表写入 macOS。"
+                  hint={
+                    isWindows
+                      ? "每行一条。WinINet 支持 localhost、*.local、IP 地址与 <local>；条目不能包含分号，CIDR 写法（如 10.0.0.0/8）可能被 WinINet 忽略。保存后，需要在总览重新开关一次系统代理才会写入 Windows。"
+                      : "每行一条。支持 localhost、*.local、10.0.0.0/8 与 <local>。保存后，需要在总览重新开关一次系统代理才会把新列表写入 macOS。"
+                  }
                 >
                   <Textarea
                     rows={7}
@@ -714,7 +750,9 @@ export function SettingsPage() {
               <div className="settings-hint-card">
                 <Info size={17} />
                 <p>
-                  关闭系统代理、退出应用或导入配置时，MyProxy 会按启用前保存的快照恢复各网络服务的原始代理。若原代理开启认证，macOS 不提供密码，恢复时该代理会被关闭。
+                  {isWindows
+                    ? "关闭系统代理或退出应用时，MP 会按启用前保存的快照恢复当前用户的 Windows 代理设置，包括代理服务器、绕过列表、自动配置脚本与自动检测开关。"
+                    : "关闭系统代理、退出应用或导入配置时，MP 会按启用前保存的快照恢复各网络服务的原始代理。若原代理开启认证，macOS 不提供密码，恢复时该代理会被关闭。"}
                 </p>
               </div>
             </div>
@@ -724,7 +762,11 @@ export function SettingsPage() {
             <div className="settings-section">
               <SectionIntro
                 title="TUN 模式"
-                description="创建虚拟网卡并接管本机 TCP 与 UDP 流量，适合不遵循系统代理的应用。开启需要管理员授权。"
+                description={
+                  isWindows
+                    ? "通过 Wintun 虚拟网卡接管本机 TCP 与 UDP 流量，适合不遵循系统代理的应用。首次启用需通过 UAC 授权启动特权助手；同一次应用运行期间开关 TUN 无需再次授权。"
+                    : "创建虚拟网卡并接管本机 TCP 与 UDP 流量，适合不遵循系统代理的应用。首次启用需授权安装一次特权助手，之后开关 TUN 无需密码。"
+                }
               />
               <Card className="settings-card status-card">
                 <div className="status-card-main">
@@ -738,17 +780,17 @@ export function SettingsPage() {
                     <div className="status-card-desc">
                       {settings.tunEnabled
                         ? `虚拟网卡以管理员权限运行，协议栈为 ${settings.tunStack}，MTU ${settings.tunMtu}。`
-                        : "启用后会以管理员权限启动独立的内核进程。系统代理开启时无法启用 TUN。"}
+                        : isWindows
+                          ? "启用后由管理员权限的特权助手托管独立内核进程。首次启用会弹出 UAC 授权，同一次应用运行期间再次开关不再询问。开启 TUN 时会自动关闭系统代理。"
+                          : "启用后由特权助手托管独立内核进程。首次启用需安装助手，之后开关不再询问密码。开启 TUN 时会自动关闭系统代理。"}
                     </div>
                   </div>
                   <div className="status-card-action">
-                    {busy === "tun" && <span className="inline-busy">等待系统授权…</span>}
+                    {busy === "tun" && <span className="inline-busy">正在切换…</span>}
                     <Switch
                       checked={settings.tunEnabled}
                       onChange={(next) => void toggleTun(next)}
                       disabled={
-                        (!running && !settings.tunEnabled) ||
-                        settings.systemProxyEnabled ||
                         busy === "system"
                       }
                       busy={busy === "tun"}
@@ -757,8 +799,8 @@ export function SettingsPage() {
                   </div>
                 </div>
                 <div className="status-card-facts">
-                  <span>需要管理员授权</span>
-                  <span>与系统代理互斥</span>
+                  <span>{isWindows ? "首次启用需 UAC 授权" : "首次授权安装助手"}</span>
+                  <span>开启时自动切换接管方式</span>
                   <span>保存下方选项后生效</span>
                 </div>
               </Card>
@@ -842,7 +884,9 @@ export function SettingsPage() {
               <div className="settings-hint-card is-warning">
                 <TriangleAlert size={17} />
                 <p>
-                  TUN 内核以 root 身份运行，退出或关闭 TUN 时 macOS 会请求管理员授权。若授权被取消，应用会保留当前状态并提示原因。TUN 模式需要开启 DNS。
+                  {isWindows
+                    ? "首次开启 TUN 时，Windows 会请求一次管理员授权（UAC）来启动 MP 特权助手。助手会把内核与 Wintun 驱动复制到管理员保护的目录；同一次应用运行期间开启、关闭 TUN 与退出清理都通过该助手完成，不再弹出授权窗口，应用退出后助手随之结束。若授权被取消，应用会保留当前状态并提示原因。TUN 模式需要开启 DNS。"
+                    : "首次开启 TUN 或系统代理时，macOS 会请求一次管理员授权来安装 MP 特权助手。之后开启、关闭 TUN、开关系统代理与退出清理都通过该助手完成，不再弹出密码窗口。若首次授权被取消，应用会保留当前状态并提示原因。TUN 模式需要开启 DNS。"}
                 </p>
               </div>
             </div>
@@ -1013,7 +1057,7 @@ export function SettingsPage() {
                       <div className="data-action-desc">
                         {connected
                           ? "请先在总览断开系统代理或 TUN，再导入备份。"
-                          : "读取 MyProxy 导出的 JSON 备份，替换当前设置与订阅。"}
+                          : "读取 MP 导出的 JSON 备份，替换当前设置与订阅。"}
                       </div>
                     </div>
                     <Button
@@ -1037,7 +1081,7 @@ export function SettingsPage() {
                       </div>
                     </div>
                     <Button variant="ghost" icon={FolderOpen} onClick={() => void appCommands.openDataDir()}>
-                      在访达中显示
+                      {isWindows ? "在资源管理器中显示" : "在访达中显示"}
                     </Button>
                   </div>
                 </div>
@@ -1080,7 +1124,7 @@ export function SettingsPage() {
             <div className="settings-section">
               <SectionIntro
                 title="关于内核"
-                description="MyProxy 使用独立运行的 mihomo 内核处理订阅、代理协议、分流与 TUN。"
+                description="MP 使用独立运行的 mihomo 内核处理订阅、代理协议、分流与 TUN。"
               />
               <Card className="settings-card about-card">
                 <div className="about-top">
@@ -1088,7 +1132,7 @@ export function SettingsPage() {
                     <img src="/app-icon.png" alt="" width={64} height={64} />
                   </div>
                   <div className="about-title">
-                    <h2>MyProxy</h2>
+                    <h2>MP</h2>
                     <p>版本 {bootstrap.appVersion}</p>
                   </div>
                   <Badge tone={core.status === "running" ? "success" : core.status === "error" ? "danger" : "neutral"} dot>
@@ -1120,7 +1164,7 @@ export function SettingsPage() {
                   </div>
                   <div className="about-fact">
                     <span>平台</span>
-                    <b>{navigator.platform || "macOS"}</b>
+                    <b>{platformLabel}</b>
                   </div>
                   <div className="about-fact">
                     <span>系统代理</span>
@@ -1168,7 +1212,7 @@ export function SettingsPage() {
               <div className="settings-hint-card">
                 <Info size={17} />
                 <p>
-                  mihomo 以 GPL-3.0 许可发布，完整源码位于 github.com/MetaCubeX/mihomo。MyProxy 通过配置文件与本地控制接口调用它，没有修改代理协议实现。
+                  mihomo 以 GPL-3.0 许可发布，完整源码位于 github.com/MetaCubeX/mihomo。MP 通过配置文件与本地控制接口调用它，没有修改代理协议实现。
                 </p>
               </div>
             </div>
@@ -1181,7 +1225,7 @@ export function SettingsPage() {
         onClose={() => {
           if (!resetting) setResetOpen(false);
         }}
-        title="重置 MyProxy"
+        title="重置 MP"
         description="这会删除当前全部订阅与本地设置。"
         closeOnBackdrop={!resetting}
         footer={

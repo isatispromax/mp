@@ -1,2 +1,2 @@
-ac42ebc05a8e6d84ec003ef91158aed66bec13ee1b6e36cadea46422a67a0f3a  MyProxy-0.1.0-macos-arm64.dmg
-57f32cb4cbad37c21c059bc159ff6244172fd2bc549093a1cb8eeade3d5ae76d  MyProxy-0.1.0-macos-arm64.zip
+8c8c49c70ae8a49947293ff89021908afc2cef5e09176bed8a144da15086906a  MP-0.1.0-macos-arm64.dmg
+48901b7f6201a0d68882ac8dfd4d3f75ca5f6b46e8a4968116a68f724bf69211  MP-0.1.0-macos-arm64.zip

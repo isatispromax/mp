@@ -13,19 +13,19 @@ pnpm build
 pnpm tauri build
 
 VERSION="$(node -p "require('./package.json').version")"
-APP="src-tauri/target/release/bundle/macos/MyProxy.app"
-DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name 'MyProxy_*_aarch64.dmg' | head -1)"
+APP="src-tauri/target/release/bundle/macos/MP.app"
+DMG="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name 'MP_*_aarch64.dmg' | head -1)"
 if [[ ! -d "$APP" || -z "$DMG" ]]; then
   echo "Release artifacts were not produced." >&2
   exit 1
 fi
 
 mkdir -p release
-cp "$DMG" "release/MyProxy-${VERSION}-macos-arm64.dmg"
-rm -rf release/MyProxy.app release/MyProxy.zip
-ditto -c -k --sequesterRsrc --keepParent "$APP" "release/MyProxy-${VERSION}-macos-arm64.zip"
+cp "$DMG" "release/MP-${VERSION}-macos-arm64.dmg"
+rm -rf release/MP.app release/MP.zip
+ditto -c -k --sequesterRsrc --keepParent "$APP" "release/MP-${VERSION}-macos-arm64.zip"
 (
   cd release
-  shasum -a 256 "MyProxy-${VERSION}-macos-arm64.dmg" "MyProxy-${VERSION}-macos-arm64.zip" > SHA256SUMS.txt
+  shasum -a 256 "MP-${VERSION}-macos-arm64.dmg" "MP-${VERSION}-macos-arm64.zip" > SHA256SUMS.txt
 )
 cat release/SHA256SUMS.txt

@@ -1,13 +1,13 @@
-//! System proxy takeover for macOS.
+//! System proxy takeover for macOS, with Windows delegated to [`crate::winproxy`].
 //!
 //! Only enabled network services attached to a hardware port are read or
 //! changed. VPN and app-created virtual services are excluded by intersecting
 //! `-listnetworkserviceorder` with the devices reported by
 //! `-listallhardwareports`.
 //!
-//! The command shells are thin wrappers. Parsing, validation, shell quoting
-//! and script generation are pure functions, so they compile and can be tested
-//! on every platform without touching the host's network settings.
+//! The macOS command shells are thin wrappers. Parsing, validation, shell
+//! quoting and script generation are pure functions, so they compile and can
+//! be tested on every platform without touching the host's network settings.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -46,6 +46,9 @@ pub struct ServiceProxySnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct ProxySnapshot {
     pub services: Vec<ServiceProxySnapshot>,
+    /// Windows 的 WinINet 注册表快照；macOS 快照不包含该字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<crate::winproxy::WindowsProxyState>,
 }
 
 const NETWORKSETUP: &str = "/usr/sbin/networksetup";
@@ -140,6 +143,19 @@ pub fn apply_script(services: &[String], host: &str, port: u16, bypass: &[String
             script.push_str(&format!("{NETWORKSETUP} {state} {service_arg} on\n"));
         }
         script.push_str(&bypass_command(service, bypass, true));
+    }
+    script
+}
+
+/// Build the privileged shell script that switches HTTP, HTTPS and SOCKS
+/// proxies off for every listed service.
+pub fn disable_script(services: &[String]) -> String {
+    let mut script = String::from(SCRIPT_PREAMBLE);
+    for service in services {
+        let service_arg = shell_quote(service);
+        for (_, state) in APPLY_PROXY_COMMANDS {
+            script.push_str(&format!("{NETWORKSETUP} {state} {service_arg} off\n"));
+        }
     }
     script
 }
@@ -482,7 +498,12 @@ pub fn list_physical_services() -> Result<Vec<String>, String> {
     Ok(services)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn list_physical_services() -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
 pub fn list_physical_services() -> Result<Vec<String>, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
@@ -522,55 +543,17 @@ pub fn snapshot() -> Result<ProxySnapshot, String> {
     }
     Ok(ProxySnapshot {
         services: snapshots,
+        windows: None,
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 pub fn snapshot() -> Result<ProxySnapshot, String> {
-    Err(UNSUPPORTED_PLATFORM.to_string())
+    crate::winproxy::snapshot_for_store()
 }
 
-/// Validate the target, snapshot every enabled physical service, then turn on
-/// HTTP, HTTPS and SOCKS proxies pointing at `host:port`.
-///
-/// Mutations run as root through [`run_admin_script`]. The returned snapshot
-/// is the state from before the change, which is what [`restore`] expects. No
-/// mutation happens when validation, the snapshot, or the authorization fails.
-pub fn apply(host: &str, port: u16, bypass: &[String]) -> Result<ProxySnapshot, String> {
-    validate_apply_target(host, port)?;
-    apply_platform(host, port, bypass)
-}
-
-#[cfg(target_os = "macos")]
-fn apply_platform(host: &str, port: u16, bypass: &[String]) -> Result<ProxySnapshot, String> {
-    let original = snapshot()?;
-    let services: Vec<String> = original
-        .services
-        .iter()
-        .map(|service| service.service.clone())
-        .collect();
-    let script = apply_script(&services, host, port, bypass);
-    run_admin_script(&script)?;
-    Ok(original)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn apply_platform(_host: &str, _port: u16, _bypass: &[String]) -> Result<ProxySnapshot, String> {
-    Err(UNSUPPORTED_PLATFORM.to_string())
-}
-
-/// Restore the proxy settings captured by [`snapshot`] or returned by [`apply`].
-#[cfg(target_os = "macos")]
-pub fn restore(snapshot: &ProxySnapshot) -> Result<(), String> {
-    if snapshot.services.is_empty() {
-        return Ok(());
-    }
-    let script = restore_script(snapshot);
-    run_admin_script(&script).map(|_| ())
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn restore(_snapshot: &ProxySnapshot) -> Result<(), String> {
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+pub fn snapshot() -> Result<ProxySnapshot, String> {
     Err(UNSUPPORTED_PLATFORM.to_string())
 }
 
@@ -707,6 +690,7 @@ An asterisk (*) denotes that a network service is disabled.
     fn snapshot_with(service: ServiceProxySnapshot) -> ProxySnapshot {
         ProxySnapshot {
             services: vec![service],
+            windows: None,
         }
     }
 
@@ -1019,16 +1003,6 @@ An asterisk (*) denotes that a network service is disabled.
     }
 
     #[test]
-    fn apply_rejects_invalid_targets_before_running_any_command() {
-        // Validation is the first step, so these calls never prompt or read
-        // the host's network configuration.
-        let error = apply("192.168.1.10", 7897, &[]).unwrap_err();
-        assert!(error.contains("127.0.0.1"));
-        assert!(apply("127.0.0.1", 1023, &[]).is_err());
-        assert!(apply("localhost", 0, &[]).is_err());
-    }
-
-    #[test]
     fn apply_script_emits_quoted_mutations_for_all_three_proxies() {
         let service = vec!["My 'Wi-Fi' Service".to_string()];
         let bypass = vec![
@@ -1088,6 +1062,26 @@ An asterisk (*) denotes that a network service is disabled.
             &script,
             "/usr/sbin/networksetup -setwebproxy 'Wi-Fi' 'localhost' '1024'"
         ));
+    }
+
+    #[test]
+    fn disable_script_turns_off_all_three_proxies() {
+        let script = disable_script(&["My 'Wi-Fi' Service".to_string()]);
+        assert!(script.starts_with(SCRIPT_PREAMBLE));
+        assert!(has_line(
+            &script,
+            r"/usr/sbin/networksetup -setwebproxystate 'My '\''Wi-Fi'\'' Service' off"
+        ));
+        assert!(has_line(
+            &script,
+            r"/usr/sbin/networksetup -setsecurewebproxystate 'My '\''Wi-Fi'\'' Service' off"
+        ));
+        assert!(has_line(
+            &script,
+            r"/usr/sbin/networksetup -setsocksfirewallproxystate 'My '\''Wi-Fi'\'' Service' off"
+        ));
+        #[cfg(unix)]
+        assert_valid_shell_syntax(&script);
     }
 
     #[test]
@@ -1299,6 +1293,7 @@ An asterisk (*) denotes that a network service is disabled.
                     bypass: Vec::new(),
                 },
             ],
+            windows: None,
         };
         let script = restore_script(&snapshot);
         assert!(has_line(
@@ -1351,6 +1346,7 @@ An asterisk (*) denotes that a network service is disabled.
         assert_eq!(String::from_utf8(decoded).unwrap(), script);
     }
 
+    #[cfg(target_os = "macos")]
     #[cfg(target_os = "macos")]
     #[test]
     fn admin_applescript_pipeline_runs_through_real_osascript_without_privileges() {
@@ -1412,7 +1408,10 @@ An asterisk (*) denotes that a network service is disabled.
 
     #[test]
     fn empty_restore_script_is_only_a_preamble() {
-        let script = restore_script(&ProxySnapshot { services: vec![] });
+        let script = restore_script(&ProxySnapshot {
+            services: vec![],
+            windows: None,
+        });
         assert_eq!(script, SCRIPT_PREAMBLE);
     }
 }

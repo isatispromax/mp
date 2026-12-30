@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 
 pub const CORE_VERSION: &str = "1.19.36";
 pub const STORE_VERSION: u32 = 1;
+pub const MIN_SUBSCRIPTION_INTERVAL_MIN: u32 = 15;
+pub const MAX_SUBSCRIPTION_INTERVAL_MIN: u32 = 10080;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
@@ -117,7 +119,9 @@ impl AppSettings {
         if !(1280..=9000).contains(&self.tun_mtu) {
             return Err("TUN MTU 必须在 1280 到 9000 之间".into());
         }
-        if !(15..=10080).contains(&self.subscription_interval_min) {
+        if !(MIN_SUBSCRIPTION_INTERVAL_MIN..=MAX_SUBSCRIPTION_INTERVAL_MIN)
+            .contains(&self.subscription_interval_min)
+        {
             return Err("订阅更新间隔必须在 15 到 10080 分钟之间".into());
         }
         if self.controller_secret.trim().is_empty() {
@@ -210,6 +214,7 @@ pub struct Subscription {
     pub url: String,
     pub enabled: bool,
     pub auto_update: bool,
+    pub update_interval_min: Option<u32>,
     pub created_at: u64,
     pub updated_at: Option<u64>,
     pub node_count: Option<usize>,
@@ -227,6 +232,7 @@ impl Default for Subscription {
             url: String::new(),
             enabled: true,
             auto_update: true,
+            update_interval_min: None,
             created_at: 0,
             updated_at: None,
             node_count: None,
@@ -235,6 +241,24 @@ impl Default for Subscription {
             total: None,
             expires_at: None,
         }
+    }
+}
+
+impl Subscription {
+    pub fn effective_interval_min(&self, global: u32) -> u32 {
+        self.update_interval_min.unwrap_or(global)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(minutes) = self.update_interval_min {
+            if !(MIN_SUBSCRIPTION_INTERVAL_MIN..=MAX_SUBSCRIPTION_INTERVAL_MIN).contains(&minutes) {
+                return Err(format!(
+                    "订阅「{}」的更新间隔必须在 15 到 10080 分钟之间",
+                    self.name
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

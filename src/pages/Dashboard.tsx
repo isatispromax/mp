@@ -27,6 +27,7 @@ import {
   daysUntil,
   delayTone,
   formatBytes,
+  formatInterval,
   formatSpeed,
   formatTime,
   modeLabel,
@@ -73,6 +74,7 @@ export function DashboardPage() {
   const {
     settings,
     subscriptions,
+    bootstrap,
     core,
     running,
     connected,
@@ -89,6 +91,7 @@ export function DashboardPage() {
   } = useApp();
   const { busy, run } = useTask();
   const { snapshot: connections } = useConnections(running);
+  const isWindows = bootstrap.platform === "windows";
 
   const activeSub = useMemo(
     () => subscriptions.find((sub) => sub.enabled) ?? subscriptions[0] ?? null,
@@ -155,15 +158,33 @@ export function DashboardPage() {
 
   const toggleTakeover = async (kind: "system" | "tun", next: boolean) => {
     if (kind === "system") {
-      await run("system", () => appCommands.setSystemProxy(next), {
+      await run(
+        "system",
+        async () => {
+          if (next && settings.tunEnabled) {
+            await appCommands.setTunEnabled(false);
+          }
+          return appCommands.setSystemProxy(next);
+        },
+        {
         success: next ? "系统代理已接管" : "系统代理已关闭",
         errorTitle: next ? "开启系统代理失败" : "关闭系统代理失败",
-      });
+        },
+      );
     } else {
-      await run("tun", () => appCommands.setTunEnabled(next), {
+      await run(
+        "tun",
+        async () => {
+          if (next && settings.systemProxyEnabled) {
+            await appCommands.setSystemProxy(false);
+          }
+          return appCommands.setTunEnabled(next);
+        },
+        {
         success: next ? "TUN 模式已开启" : "TUN 模式已关闭",
         errorTitle: next ? "开启 TUN 失败" : "关闭 TUN 失败",
-      });
+        },
+      );
     }
   };
 
@@ -199,7 +220,7 @@ export function DashboardPage() {
         ? "引擎需要处理"
         : "正在唤醒引擎";
   const heroDescription = connected
-    ? `${settings.tunEnabled ? "TUN 模式" : "系统代理"}正在把流量交给 MyProxy，当前使用${modeLabel(settings.mode)}。`
+    ? `${settings.tunEnabled ? "TUN 模式" : "系统代理"}正在把流量交给 MP，当前使用${modeLabel(settings.mode)}。`
     : running
       ? "代理内核已就绪。点击左侧按钮，让流量经由所选节点分流。"
       : core.status === "error"
@@ -280,7 +301,7 @@ export function DashboardPage() {
               <span className={cn("status-dot", connected ? "dot-online" : running ? "dot-idle" : "dot-offline")} />
               {connected ? "已连接" : running ? "引擎待命" : core.status === "error" ? "引擎异常" : "正在启动"}
             </div>
-            <span className="hero-version">{core.version ? `mihomo ${core.version}` : `MyProxy ${core.status}`}</span>
+            <span className="hero-version">{core.version ? `mihomo ${core.version}` : `MP ${core.status}`}</span>
           </div>
 
           <div className="hero-main">
@@ -296,7 +317,7 @@ export function DashboardPage() {
                 {busy === "power" ? <Spinner size={30} /> : <Power size={34} strokeWidth={2.2} />}
               </button>
               <span className="power-caption">
-                {busy === "power" ? "等待系统授权" : connected ? "点击断开" : "点击连接"}
+                {busy === "power" ? "正在切换" : connected ? "点击断开" : "点击连接"}
               </span>
             </div>
             <div className="hero-copy">
@@ -360,17 +381,21 @@ export function DashboardPage() {
               <div className="takeover-copy">
                 <div className="takeover-title">
                   系统代理
-                  {busy === "system" && <span className="inline-busy">等待授权…</span>}
+                  {busy === "system" && <span className="inline-busy">正在应用…</span>}
                 </div>
-                <div className="takeover-desc">为启用的物理网络服务设置 HTTP、HTTPS 与 SOCKS 代理。</div>
+                <div className="takeover-desc">
+                  {isWindows
+                    ? "写入当前用户的 Windows 代理设置，覆盖 HTTP、HTTPS 与 SOCKS。"
+                    : "为启用的物理网络服务设置 HTTP、HTTPS 与 SOCKS 代理。"}
+                </div>
               </div>
               <Switch
                 checked={settings.systemProxyEnabled}
                 onChange={(next) => void toggleTakeover("system", next)}
                 disabled={
                   (!running && !settings.systemProxyEnabled) ||
-                  settings.tunEnabled ||
-                  busy === "power"
+                  busy === "power" ||
+                  busy === "tun"
                 }
                 busy={busy === "system"}
                 label="系统代理"
@@ -384,17 +409,19 @@ export function DashboardPage() {
                 <div className="takeover-title">
                   TUN 模式
                   <span className="beta-tag">虚拟网卡</span>
-                  {busy === "tun" && <span className="inline-busy">等待授权…</span>}
+                  {busy === "tun" && <span className="inline-busy">正在切换…</span>}
                 </div>
-                <div className="takeover-desc">接管本机全部 TCP 与 UDP 流量。开启时需要管理员授权。</div>
+                <div className="takeover-desc">
+                  {isWindows
+                    ? "接管本机全部 TCP 与 UDP 流量。首次开启需通过 UAC 授权启动特权助手，同一次运行期间开关无需再次授权。"
+                    : "接管本机全部 TCP 与 UDP 流量。首次开启需授权安装一次特权助手，之后开关无需输入密码。"}
+                </div>
               </div>
               <Switch
                 checked={settings.tunEnabled}
                 onChange={(next) => void toggleTakeover("tun", next)}
                 disabled={
-                  (!running && !settings.tunEnabled) ||
-                  settings.systemProxyEnabled ||
-                  busy === "power"
+                  busy === "power" || busy === "system"
                 }
                 busy={busy === "tun"}
                 label="TUN 模式"
@@ -524,7 +551,11 @@ export function DashboardPage() {
               </div>
               <div className="quota-foot">
                 <Clock size={14} />
-                <span>{activeSub.autoUpdate ? `每 ${settings.subscriptionIntervalMin} 分钟自动更新订阅` : "已关闭自动更新"}</span>
+                <span>
+                  {activeSub.autoUpdate
+                    ? `每 ${formatInterval(activeSub.updateIntervalMin ?? settings.subscriptionIntervalMin)}自动更新订阅`
+                    : "已关闭自动更新"}
+                </span>
               </div>
             </>
           ) : (

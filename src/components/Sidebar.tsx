@@ -78,10 +78,10 @@ export function Sidebar() {
   return (
     <aside className="sidebar">
       <div className="sidebar-drag" data-tauri-drag-region />
-      <div className="sidebar-brand">
+      <div className="sidebar-brand" data-tauri-drag-region="deep">
         <BrandMark size={38} />
         <div>
-          <div className="brand-name">MyProxy</div>
+          <div className="brand-name">MP</div>
           <div className="brand-caption">代理控制台</div>
         </div>
       </div>
@@ -140,7 +140,7 @@ export function Sidebar() {
           </div>
           <div className="engine-sub">{takeoverLabel}</div>
           <div className="engine-foot">
-            <span>{bootstrap.appVersion ? `MyProxy ${bootstrap.appVersion}` : "MyProxy"}</span>
+            <span>{bootstrap.appVersion ? `MP ${bootstrap.appVersion}` : "MP"}</span>
             <span>本地</span>
           </div>
         </div>

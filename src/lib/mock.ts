@@ -615,15 +615,15 @@ export function mockGetAutoLaunch(): boolean {
 
 export function mockExportBackup() {
   return {
-    app: "MyProxy" as const,
+    app: "MP" as const,
     version: 1,
     store: clone(runtime.store),
   };
 }
 
 export async function mockImportBackup(input: { app?: string; version?: number; store?: AppStore }) {
-  if (input.app !== "MyProxy" || input.version !== 1 || !input.store) {
-    throw new Error("这不是可识别的 MyProxy 备份文件");
+  if ((input.app !== "MP" && input.app !== "MyProxy") || input.version !== 1 || !input.store) {
+    throw new Error("这不是可识别的 MP 备份文件");
   }
   if (runtime.store.settings.systemProxyEnabled || runtime.store.settings.tunEnabled) {
     throw new Error("导入配置前请先断开连接");
@@ -649,6 +649,8 @@ export async function mockInvoke(command: string, args?: CommandArgs): Promise<u
   switch (command) {
     case "get_bootstrap":
       return bootstrap();
+    case "get_clash_bridge_port":
+      return runtime.store.settings.controllerPort;
     case "get_core_logs":
       return mockCoreLogs();
     case "preview_subscription": {
@@ -673,6 +675,18 @@ export async function mockInvoke(command: string, args?: CommandArgs): Promise<u
       if (runtime.store.subscriptions.some((sub) => sub.url === url)) {
         throw new Error("这条订阅已存在");
       }
+      const updateIntervalMin =
+        a.updateIntervalMin === null || a.updateIntervalMin === undefined
+          ? null
+          : Number(a.updateIntervalMin);
+      if (
+        updateIntervalMin !== null &&
+        (!Number.isInteger(updateIntervalMin) ||
+          updateIntervalMin < 15 ||
+          updateIntervalMin > 10080)
+      ) {
+        throw new Error("订阅更新间隔必须在 15 到 10080 分钟之间");
+      }
       const now = Math.floor(Date.now() / 1000);
       runtime.store.subscriptions.push({
         id: randomId(),
@@ -680,6 +694,7 @@ export async function mockInvoke(command: string, args?: CommandArgs): Promise<u
         url,
         enabled: true,
         autoUpdate: true,
+        updateIntervalMin,
         createdAt: now,
         updatedAt: now,
         nodeCount: 4,
@@ -709,6 +724,19 @@ export async function mockInvoke(command: string, args?: CommandArgs): Promise<u
       sub.name = name;
       sub.url = url;
       sub.autoUpdate = Boolean(a.autoUpdate);
+      const updateIntervalMin =
+        a.updateIntervalMin === null || a.updateIntervalMin === undefined
+          ? null
+          : Number(a.updateIntervalMin);
+      if (
+        updateIntervalMin !== null &&
+        (!Number.isInteger(updateIntervalMin) ||
+          updateIntervalMin < 15 ||
+          updateIntervalMin > 10080)
+      ) {
+        throw new Error("订阅更新间隔必须在 15 到 10080 分钟之间");
+      }
+      sub.updateIntervalMin = updateIntervalMin;
       emitState();
       return bootstrap();
     }

@@ -20,6 +20,7 @@ import {
   errorMessage,
   formatBytes,
   formatDate,
+  formatInterval,
   formatRelativeTime,
   hostFromUrl,
   isHttpUrl,
@@ -46,6 +47,7 @@ interface EditorState {
   name: string;
   url: string;
   autoUpdate: boolean;
+  updateIntervalMin: number | null;
 }
 
 function quotaText(sub: Subscription): { used: number; total: number; ratio: number; known: boolean } {
@@ -55,7 +57,7 @@ function quotaText(sub: Subscription): { used: number; total: number; ratio: num
 }
 
 export function SubscriptionsPage() {
-  const { subscriptions, running, refreshClash, applyBootstrap, notify } = useApp();
+  const { subscriptions, settings, running, refreshClash, applyBootstrap, notify } = useApp();
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [preview, setPreview] = useState<SubscriptionPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -73,7 +75,7 @@ export function SubscriptionsPage() {
   );
 
   const openAdd = () => {
-    setEditor({ mode: "add", name: "", url: "", autoUpdate: true });
+    setEditor({ mode: "add", name: "", url: "", autoUpdate: true, updateIntervalMin: null });
     setPreview(null);
     setPreviewError(null);
     setFormError(null);
@@ -86,6 +88,7 @@ export function SubscriptionsPage() {
       name: sub.name,
       url: sub.url,
       autoUpdate: sub.autoUpdate,
+      updateIntervalMin: sub.updateIntervalMin ?? null,
     });
     setPreview(null);
     setPreviewError(null);
@@ -135,13 +138,28 @@ export function SubscriptionsPage() {
       setFormError("请输入以 http:// 或 https:// 开头的订阅链接");
       return;
     }
+    if (
+      editor.updateIntervalMin !== null &&
+      (!Number.isInteger(editor.updateIntervalMin) ||
+        editor.updateIntervalMin < 15 ||
+        editor.updateIntervalMin > 10080)
+    ) {
+      setFormError("订阅更新间隔必须是 15 到 10080 之间的整数");
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
       const result =
         editor.mode === "add"
-          ? await appCommands.addSubscription(name, url)
-          : await appCommands.updateSubscription(editor.id ?? "", name, url, editor.autoUpdate);
+          ? await appCommands.addSubscription(name, url, editor.updateIntervalMin)
+          : await appCommands.updateSubscription(
+              editor.id ?? "",
+              name,
+              url,
+              editor.autoUpdate,
+              editor.updateIntervalMin,
+            );
       applyBootstrap(result);
       notify({
         tone: "success",
@@ -232,7 +250,7 @@ export function SubscriptionsPage() {
           <EmptyState
             icon={Rss}
             title="从第一条订阅开始"
-            description="把订阅链接粘贴进来，MyProxy 会交给内置内核解析。支持 Clash/mihomo 配置与 Base64 编码的节点列表。"
+            description="把订阅链接粘贴进来，MP 会交给内置内核解析。支持 Clash/mihomo 配置与 Base64 编码的节点列表。"
             action={
               <Button variant="primary" icon={Plus} onClick={openAdd}>
                 添加订阅
@@ -262,6 +280,7 @@ export function SubscriptionsPage() {
             const toggleBusy = busyKey === `toggle-${sub.id}`;
             const refreshBusy = busyKey === `refresh-${sub.id}`;
             const autoBusy = busyKey === `auto-${sub.id}`;
+            const intervalMin = sub.updateIntervalMin ?? settings.subscriptionIntervalMin;
             return (
               <Card
                 key={sub.id}
@@ -389,7 +408,9 @@ export function SubscriptionsPage() {
                     <div>
                       <div className="sub-auto-title">自动更新</div>
                       <div className="sub-auto-desc">
-                        {sub.autoUpdate ? "按全局周期同步订阅" : "只在你手动点击时更新"}
+                        {sub.autoUpdate
+                          ? `每 ${formatInterval(intervalMin)}更新${sub.updateIntervalMin == null ? "（跟随全局）" : ""}`
+                          : "只在你手动点击时更新"}
                       </div>
                     </div>
                   </div>
@@ -458,7 +479,7 @@ export function SubscriptionsPage() {
         description={
           editor?.mode === "edit"
             ? "修改后应用会校验配置并重启内核。"
-            : "粘贴订阅链接，MyProxy 会交给内置内核读取节点。"
+            : "粘贴订阅链接，MP 会交给内置内核读取节点。"
         }
         footer={
           <>
@@ -534,6 +555,51 @@ export function SubscriptionsPage() {
                   label="自动更新"
                 />
               </div>
+            )}
+            <div className="inline-switch-row">
+              <div>
+                <div className="inline-switch-title">自定义更新间隔</div>
+                <div className="inline-switch-desc">
+                  关闭时跟随全局周期（{formatInterval(settings.subscriptionIntervalMin)}）。
+                </div>
+              </div>
+              <Switch
+                checked={editor.updateIntervalMin !== null}
+                onChange={(next) =>
+                  setEditor({
+                    ...editor,
+                    updateIntervalMin: next ? settings.subscriptionIntervalMin : null,
+                  })
+                }
+                label="自定义更新间隔"
+              />
+            </div>
+            {editor.updateIntervalMin !== null && (
+              <Field
+                label="更新间隔"
+                hint={`当前为 ${formatInterval(editor.updateIntervalMin)}，范围 15 到 10080 分钟。`}
+              >
+                <div className="input-unit">
+                  <Input
+                    type="number"
+                    min={15}
+                    max={10080}
+                    value={
+                      Number.isFinite(editor.updateIntervalMin)
+                        ? editor.updateIntervalMin
+                        : ""
+                    }
+                    onChange={(event) =>
+                      setEditor({
+                        ...editor,
+                        updateIntervalMin:
+                          event.target.value === "" ? Number.NaN : Number(event.target.value),
+                      })
+                    }
+                  />
+                  <span>分钟</span>
+                </div>
+              </Field>
             )}
             {formError && (
               <div className="form-error">

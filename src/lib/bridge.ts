@@ -42,6 +42,7 @@ export function onEvent<T>(
 
 export const appCommands = {
   getBootstrap: () => invokeCommand<Bootstrap>("get_bootstrap"),
+  getClashBridgePort: () => invokeCommand<number>("get_clash_bridge_port"),
   previewSubscription: (url: string) =>
     invokeCommand<{
       upload?: number | null;
@@ -50,10 +51,26 @@ export const appCommands = {
       expiresAt?: number | null;
       updatedAt: number;
     }>("preview_subscription", { url }),
-  addSubscription: (name: string, url: string) =>
-    invokeCommand<Bootstrap>("add_subscription", { name, url }),
-  updateSubscription: (id: string, name: string, url: string, autoUpdate: boolean) =>
-    invokeCommand<Bootstrap>("update_subscription", { id, name, url, autoUpdate }),
+  addSubscription: (name: string, url: string, updateIntervalMin: number | null) =>
+    invokeCommand<Bootstrap>("add_subscription", {
+      name,
+      url,
+      updateIntervalMin,
+    }),
+  updateSubscription: (
+    id: string,
+    name: string,
+    url: string,
+    autoUpdate: boolean,
+    updateIntervalMin: number | null,
+  ) =>
+    invokeCommand<Bootstrap>("update_subscription", {
+      id,
+      name,
+      url,
+      autoUpdate,
+      updateIntervalMin,
+    }),
   setSubscriptionEnabled: (id: string, enabled: boolean) =>
     invokeCommand<Bootstrap>("set_subscription_enabled", { id, enabled }),
   setSubscriptionAutoUpdate: (id: string, autoUpdate: boolean) =>
@@ -108,15 +125,15 @@ export async function exportBackup(): Promise<boolean> {
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `MyProxy-backup-${todayStamp()}.json`;
+    link.download = `MP-backup-${todayStamp()}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     return true;
   }
   const path = await saveDialog({
-    title: "导出 MyProxy 备份",
-    defaultPath: `MyProxy-backup-${todayStamp()}.json`,
-    filters: [{ name: "MyProxy 备份", extensions: ["json"] }],
+    title: "导出 MP 备份",
+    defaultPath: `MP-backup-${todayStamp()}.json`,
+    filters: [{ name: "MP 备份", extensions: ["json"] }],
   });
   if (!path) return false;
   await invokeCommand<null>("export_backup", { path });
@@ -154,10 +171,10 @@ export async function importBackup(): Promise<Bootstrap | null> {
     return (await mockImportBackup(raw)) as Bootstrap;
   }
   const selected = await openDialog({
-    title: "选择 MyProxy 备份",
+    title: "选择 MP 备份",
     multiple: false,
     directory: false,
-    filters: [{ name: "MyProxy 备份", extensions: ["json"] }],
+    filters: [{ name: "MP 备份", extensions: ["json"] }],
   });
   if (!selected || Array.isArray(selected)) return null;
   return invokeCommand<Bootstrap>("import_backup", { path: selected });

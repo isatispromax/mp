@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check a running MyProxy instance end to end using the local controller.
+# Check a running MP instance end to end using the local controller.
 # Usage: scripts/verify-live-proxy.sh [data-dir]
 set -euo pipefail
 

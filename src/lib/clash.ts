@@ -21,9 +21,14 @@ let wsBase = "";
 let controllerSecret = "";
 let mockMode = IS_MOCK;
 
-export function configureClash(settings: AppSettings): void {
-  httpBase = `http://127.0.0.1:${settings.controllerPort}`;
-  wsBase = `ws://127.0.0.1:${settings.controllerPort}`;
+export function configureClash(settings: AppSettings, bridgePort?: number): void {
+  if (bridgePort && bridgePort > 0) {
+    httpBase = `http://127.0.0.1:${bridgePort}`;
+    wsBase = `ws://127.0.0.1:${bridgePort}`;
+  } else {
+    httpBase = "";
+    wsBase = "";
+  }
   controllerSecret = settings.controllerSecret;
   mockMode = IS_MOCK;
 }
@@ -39,6 +44,7 @@ async function clashRequest<T>(path: string, options: RequestOptions = {}): Prom
   if (mockMode) {
     return (await mockClashRequest(method, path, options.body)) as T;
   }
+  if (!httpBase) throw new Error("内核控制桥尚未就绪");
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 15_000);
   try {
@@ -128,6 +134,10 @@ function connectStream(
   onMessage: (data: unknown) => void,
   onStatus?: (connected: boolean) => void,
 ): () => void {
+  if (!wsBase) {
+    onStatus?.(false);
+    return () => {};
+  }
   let stopped = false;
   let socket: WebSocket | null = null;
   let retryTimer: number | undefined;
