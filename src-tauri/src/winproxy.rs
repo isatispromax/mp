@@ -25,10 +25,15 @@ pub struct WindowsProxyState {
     pub auto_detect: Option<u32>,
 }
 
-/// 生成 WinINet 的 `ProxyServer` 值。HTTP、HTTPS 与 SOCKS 都指向本地
-/// 混合端口，与 macOS 版本的接管范围保持一致。
+/// 生成 WinINet 的 `ProxyServer` 值。HTTP 与 HTTPS 都指向本地混合端口。
+///
+/// 不要追加 `socks=`：Chromium 把它当作"其余所有流量"的兜底并按 SOCKS4 理解，
+/// 而 WebSocket（ws/wss）连接会优先使用这个兜底代理。SOCKS4 不能把域名交给
+/// 代理解析，客户端只能先用系统 DNS 解析再连接 IP，在 DNS 被污染的网络上就会
+/// 连到错误地址（ChatGPT/Codex 桌面端因此报"无法连接网络"）。只写 `http=` 与
+/// `https=` 时 WebSocket 走 HTTPS 代理，域名由内核远程解析。
 pub fn manual_proxy_value(port: u16) -> String {
-    format!("http=127.0.0.1:{port};https=127.0.0.1:{port};socks=127.0.0.1:{port}")
+    format!("http=127.0.0.1:{port};https=127.0.0.1:{port}")
 }
 
 /// 生成 WinINET 的 `ProxyOverride` 值（分号分隔）。WinINET 不支持分号
@@ -244,10 +249,11 @@ mod tests {
     use crate::sysproxy::ProxySnapshot;
 
     #[test]
-    fn manual_proxy_covers_http_https_and_socks() {
+    fn manual_proxy_maps_http_and_https_without_socks_fallback() {
+        // 不能带 socks=：Chromium 会把 WebSocket 交给它（按 SOCKS4）并本地解析域名。
         assert_eq!(
             manual_proxy_value(7897),
-            "http=127.0.0.1:7897;https=127.0.0.1:7897;socks=127.0.0.1:7897"
+            "http=127.0.0.1:7897;https=127.0.0.1:7897"
         );
     }
 

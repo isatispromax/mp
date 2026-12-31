@@ -133,7 +133,7 @@ Windows 与 macOS 共享 React 界面、Tauri 命令层、`AppStore` 与 `config
 **系统代理（`src-tauri/src/winproxy.rs`）**
 
 - 不使用特权助手，读写当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`：`ProxyEnable`、`ProxyServer`、`ProxyOverride`、`AutoConfigURL`、`AutoDetect`。
-- `ProxyServer` 写成 `http=127.0.0.1:<port>;https=127.0.0.1:<port>;socks=127.0.0.1:<port>`；`ProxyOverride` 由绕过列表用分号连接，条目不接受分号或控制字符。
+- `ProxyServer` 写成 `http=127.0.0.1:<port>;https=127.0.0.1:<port>`，**不写 `socks=`**：Chromium 把 `socks=` 当作"其余流量"的兜底并按 SOCKS4 理解，而 WebSocket（ws/wss）连接会优先使用这个兜底；SOCKS4 不能远程解析域名，客户端只能用系统 DNS（在 DNS 被污染的网络上会得到错误地址），ChatGPT/Codex 桌面端因此报"无法连接网络"。`ProxyOverride` 由绕过列表用分号连接，条目不接受分号或控制字符。
 - 开启时清除 `AutoConfigURL` 并把 `AutoDetect` 置 0，避免 PAC 优先于手动代理；关闭/恢复时按快照逐项写回或删除。
 - 每次写入后调用 `InternetSetOptionW` 的 `INTERNET_OPTION_SETTINGS_CHANGED` 与 `INTERNET_OPTION_REFRESH`，并向顶层窗口广播 `WM_SETTINGCHANGE`。刷新是尽力而为，注册表才是事实来源。
 - `ProxySnapshot` 增加可选的 `windows: WindowsProxyState` 字段（带 `serde(default)`），macOS 快照保持原有 `services` 结构。`commands.rs` 的快照/回滚/退出清理流程对两种平台完全相同。
@@ -148,7 +148,7 @@ Windows 与 macOS 共享 React 界面、Tauri 命令层、`AppStore` 与 `config
 
 - 首次开启 TUN 时，应用用 `ShellExecuteExW` 的 `runas` 动词（UAC 一次）以当前用户的管理员令牌启动同一个可执行文件的 `--helper-daemon --helper-app-pid <pid>` 模式；取消授权会得到明确的“已取消管理员授权”错误。
 - 助手只根据自身可执行文件位置（或开发时的 `CARGO_MANIFEST_DIR/resources`）定位 `bin/mihomo.exe`、`bin/wintun.dll` 与 `geo/`，不接受调用方传入任意路径。复制内核与 Wintun 驱动前按内置 SHA-256 校验来源，复制后再校验目标；不匹配就拒绝以管理员权限运行。
-- 助手把资源复制到 `%ProgramData%\MP\helper`，并在使用前用 `icacls` 把 `%ProgramData%\MP` 的所有者设为 Administrators、DACL 收紧为仅 SYSTEM 与 Administrators 可完全访问；若该路径是符号链接/联接（重解析点）则拒绝运行。配置写在同一受保护目录，`mihomo -t` 校验后才启动。
+- 助手把资源复制到 `%ProgramData%\MP\helper`，并在使用前用 `icacls` 把 `%ProgramData%\MP` 的所有者设为 Administrators、DACL 收紧为仅 SYSTEM 与 Administrators 可完全访问；若该路径是符号链接/联接（重解析点）则拒绝运行。已有子项先 `/reset` 为纯继承（清除预先植入的显式 ACE），而授权命令**只作用于目录本身、不带 `/T`**：`/inheritance:r /T` 会删掉已有文件的全部继承 ACE，但 icacls 对文件会忽略带 `(OI)(CI)` 的授权并以退出码 0 报告成功，文件因此得到空 DACL、连管理员都无法读写，之后每次启动助手都会在复制内核时失败。收紧后会逐项检查目录树，仍有"拒绝访问"的条目就整棵删除重建。配置写在同一受保护目录，`mihomo -t` 校验后才启动。
 - 助手监听 `127.0.0.1` 的随机端口，与界面交换单行 JSON；令牌由助手随机生成，写入当前用户 AppData 的 `helper-ipc/endpoint.json`。IPC 同样按“同一登录用户可信”建模：其他本地用户无法读取该用户目录，但同一用户的进程可以读取令牌。
 - TUN 内核由助手作为子进程启动，放在另一个带 `KILL_ON_JOB_CLOSE` 的 Job Object 中。助手每秒检查应用 PID，应用退出或崩溃时结束内核并退出；重置应用发送的 `ResetRuntime` 也会结束内核并让助手退出。同一次应用运行期间助手常驻，再次开关 TUN 不需要重新授权；应用退出后不留下常驻服务。
 - 助手没有安装计划任务或 Windows 服务，因此应用重启后恢复 TUN 会再次请求 UAC。这是与 macOS LaunchDaemon 方案的主要差异。

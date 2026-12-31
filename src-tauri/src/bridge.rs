@@ -239,9 +239,12 @@ mod tests {
         let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         client.write_all(payload).unwrap();
-        let mut buffer = [0u8; 256];
-        let count = client.read(&mut buffer).unwrap();
-        String::from_utf8_lossy(&buffer[..count]).to_string()
+        // The test server sends its prefix and the echo as two writes. Windows
+        // loopback delivers them separately, so read the whole reply instead of
+        // assuming both arrive in one segment.
+        let mut buffer = vec![0u8; 2 + payload.len()];
+        client.read_exact(&mut buffer).unwrap();
+        String::from_utf8_lossy(&buffer).to_string()
     }
 
     #[test]
@@ -274,8 +277,8 @@ mod tests {
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         client.write_all(b"hold").unwrap();
         let mut buffer = [0u8; 16];
-        let count = client.read(&mut buffer).unwrap();
-        assert_eq!(&buffer[..count], b"A:hold");
+        client.read_exact(&mut buffer[..b"A:hold".len()]).unwrap();
+        assert_eq!(&buffer[..b"A:hold".len()], b"A:hold");
 
         bridge.clear_upstream();
         let mut closed = false;

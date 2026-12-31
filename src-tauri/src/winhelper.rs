@@ -319,12 +319,52 @@ fn secure_privileged_base(base: &Path) -> Result<(), String> {
     check_not_reparse(base)?;
     fs::create_dir_all(base).map_err(|error| format!("无法创建 {}: {error}", base.display()))?;
     check_not_reparse(base)?;
+    // 已有子项重置为纯继承：预先植入的显式 ACE 被清除，旧版本助手清空了 DACL
+    // 的文件也在这里重新继承父目录。
+    run_icacls(&[
+        base.as_os_str(),
+        OsStr::new("/reset"),
+        OsStr::new("/T"),
+        OsStr::new("/C"),
+        OsStr::new("/Q"),
+    ])?;
+    apply_base_acl(base)?;
+    if tree_has_denied_entry(base) {
+        // `/reset` 修不好的树（例如文件所有者不是 Administrators）只能整棵重建。
+        let _ = run_icacls(&[
+            base.as_os_str(),
+            OsStr::new("/grant"),
+            OsStr::new("*S-1-5-32-544:F"),
+            OsStr::new("/T"),
+            OsStr::new("/C"),
+            OsStr::new("/Q"),
+        ]);
+        fs::remove_dir_all(base).map_err(|error| {
+            format!(
+                "特权目录 {} 已损坏且无法重建（{error}），请以管理员身份删除该目录后重试",
+                base.display()
+            )
+        })?;
+        fs::create_dir_all(base).map_err(|error| format!("无法创建 {}: {error}", base.display()))?;
+        apply_base_acl(base)?;
+    }
+    Ok(())
+}
+
+/// 只调整目录本身：所有者设为 Administrators，DACL 收紧为仅 SYSTEM 与
+/// Administrators 可完全访问。带 (OI)(CI) 的 ACE 会自动传给现有与之后创建的
+/// 子项，普通用户预先创建的目录因此不再可写。
+///
+/// 这两条命令不能加 `/T`：`/inheritance:r` 会递归删掉已有文件的全部继承 ACE，
+/// 而 icacls 对文件会忽略带 (OI)(CI) 的授权，并以退出码 0 报告成功，结果文件
+/// 的 DACL 为空，连管理员都无法读写，之后每次启动助手都会在复制内核时失败。
+fn apply_base_acl(base: &Path) -> Result<(), String> {
+    use std::ffi::OsStr;
     // 先取得所有权，避免目录原先由普通用户创建时仍保留 WRITE_DAC 权限。
     run_icacls(&[
         base.as_os_str(),
         OsStr::new("/setowner"),
         OsStr::new("*S-1-5-32-544"),
-        OsStr::new("/T"),
         OsStr::new("/C"),
         OsStr::new("/Q"),
     ])?;
@@ -334,11 +374,34 @@ fn secure_privileged_base(base: &Path) -> Result<(), String> {
         OsStr::new("/grant:r"),
         OsStr::new("*S-1-5-18:(OI)(CI)F"),
         OsStr::new("*S-1-5-32-544:(OI)(CI)F"),
-        OsStr::new("/T"),
         OsStr::new("/C"),
         OsStr::new("/Q"),
-    ])?;
-    Ok(())
+    ])
+}
+
+/// 特权目录里是否有助手无权读写的条目。只把"拒绝访问"当作损坏，文件被其他
+/// 进程占用等错误交给后续复制步骤报告；重解析点一律按损坏处理，不会被打开。
+fn tree_has_denied_entry(dir: &Path) -> bool {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() == std::io::ErrorKind::PermissionDenied,
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let denied = match entry.file_type() {
+            Ok(kind) if kind.is_symlink() => true,
+            Ok(kind) if kind.is_dir() => tree_has_denied_entry(&path),
+            Ok(_) => match fs::OpenOptions::new().read(true).write(true).open(&path) {
+                Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+                Ok(_) => false,
+            },
+            Err(error) => error.kind() == std::io::ErrorKind::PermissionDenied,
+        };
+        if denied {
+            return true;
+        }
+    }
+    false
 }
 
 fn copy_if_needed(src: &Path, dst: &Path, label: &str) -> Result<(), String> {
